@@ -33,7 +33,7 @@ export const mock = {
   async call(cmd: string, a: Record<string, any> = {}): Promise<unknown> {
     mock.log.push([cmd, structuredClone(a)]);
     switch (cmd) {
-      case 'snapshot': return structuredClone({ config, status, autostart: false, admin: q.has('admin'), steam: !q.has('nosteam'), version: '1.4.0', goto: q.get('goto') });
+      case 'snapshot': return structuredClone({ config, status, autostart: false, admin: q.has('admin'), steam: !q.has('nosteam'), version: '1.4.1', goto: q.get('goto') });
       case 'save': config = structuredClone(a.config); return config;
       case 'update_check': if (q.has('nowifi')) throw 'Couldn’t reach the update site. Check your internet connection.'; return q.has('update') ? '1.5.0' : null;
       case 'update_install': return null;
