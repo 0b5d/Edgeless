@@ -16,7 +16,7 @@ const apps = { quest: app('paperquest.exe', 'Paper Quest', '#7a4a9c'), ff: app('
 let config: Config = {
   profiles: q.has('empty') ? [] : [prof('a', apps.quest), prof('b', apps.ff, { size: { kind: 'screen', id: q.has('gone') ? 'x' : screens[0].id } }), prof('c', apps.hook, { size: q.has('saved') ? { kind: 'saved', id: 'm' } : { kind: 'area', rect: middle }, ...(q.has('clone') ? { mode: 'clone' } : {}) }), prof('d', apps.long, { size: { kind: 'area', rect: { x: 0, y: 0, w: 1920, h: 1440 } }, fit: 'aspect' }), prof('e', apps.note, { game: false, enabled: false, size: { kind: 'area', rect: { x: 3840, y: 0, w: 1280, h: 1440 } } })],
   areas: q.has('saved') ? [{ id: 'm', name: 'Middle', rect: middle }, { id: 'l', name: 'Left side', rect: { x: 0, y: 0, w: 2560, h: 1440 } }, ...(q.has('tall') ? [{ id: 't', name: 'Tall top', rect: { x: 3840, y: 0, w: 1440, h: 1080 } }, { id: 'x', name: 'Across', rect: { x: 4000, y: 0, w: 2000, h: 1000 } }, { id: 'f', name: 'Fifth', rect: { x: 3840, y: 360, w: 1280, h: 720 } }] : [])] : [],
-  settings: { theme: q.get('theme') ?? 'light', colors: q.has('neutral') ? 'neutral' : 'windows', auto: true, offer: true, ignored: q.has('ignored') ? [apps.zen] : [], hotkey: { on: true, ctrl: true, alt: true, shift: false, win: false, vk: 66, name: 'B' }, openInTray: false, closeToTray: true, pinned: false, autoUpdate: false, runAsAdmin: false, startFrom: '', hideSteamNote: false },
+  settings: { theme: q.get('theme') ?? 'light', colors: q.has('neutral') ? 'neutral' : 'windows', auto: true, offer: true, ignored: q.has('ignored') ? [apps.zen] : [], hotkey: { on: true, ctrl: true, alt: true, shift: false, win: false, vk: 66, name: 'B' }, openInTray: false, closeToTray: true, pinned: false, autoUpdate: false, tellUpdates: true, skipVersion: '', seenVersion: q.has('updated') ? '' : '1.5.0', runAsAdmin: false, startFrom: '', hideSteamNote: false },
 };
 const win = (id: number, a: Program, title: string, profile: string | null, more: Partial<Open> = {}): Open => ({ id, title, exe: a.exe, path: a.path, profile, on: false, game: false, released: false, waiting: false, trouble: null, rect: { x: 300, y: 200, w: 1296, h: 759 }, client: [1280, 720], ...more });
 const newer = app('robotgarden.exe', 'Robot Garden', '#3e7c8a');
@@ -27,15 +27,18 @@ const ears: Record<string, ((x: unknown) => void)[]> = {};
 const tell = (name: string, x: unknown) => ears[name]?.forEach((f) => f(x));
 const chan = 'BroadcastChannel' in window ? new BroadcastChannel('edgeless-mock') : null;
 chan?.addEventListener('message', (e) => tell(e.data[0], e.data[1]));
+const found = { version: '1.6.0', notes: ['A first change that came with it.', 'And a second one.'] };
 export const mock = {
   label: q.get('view') ?? 'main', log: [] as unknown[], tell, get config() { return config; }, status,
   on: (n: string, f: (x: unknown) => void) => { (ears[n] ??= []).push(f); },
   async call(cmd: string, a: Record<string, any> = {}): Promise<unknown> {
     mock.log.push([cmd, structuredClone(a)]);
     switch (cmd) {
-      case 'snapshot': return structuredClone({ config, status, autostart: false, admin: q.has('admin'), steam: !q.has('nosteam'), version: '1.4.1', goto: q.get('goto') });
+      case 'snapshot': return structuredClone({ config, status, autostart: false, admin: q.has('admin'), steam: !q.has('nosteam'), version: '1.5.0', goto: q.get('goto') });
       case 'save': config = structuredClone(a.config); return config;
-      case 'update_check': if (q.has('nowifi')) throw 'Couldn’t reach the update site. Check your internet connection.'; return q.has('update') ? '1.5.0' : null;
+      case 'update_check': if (q.has('nowifi')) throw 'Couldn’t reach the update site. Check your internet connection.'; return q.has('update') ? found : null;
+      case 'update_pending': return q.has('update') ? found : null;
+      case 'update_dismiss': tell('update', null); return null;
       case 'update_install': return null;
       case 'accent': return ['#a9c7db', '#8bb3cd', '#5f93b5', '#3a6480', '#2d4f66', '#213b4d', '#152733'];
       case 'art': return structuredClone(art);

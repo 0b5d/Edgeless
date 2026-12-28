@@ -29,13 +29,13 @@ function HotkeyBox({ value, set }: { value: Hotkey; set: (h: Hotkey) => void }) 
 }
 
 /** Looks only when asked, and installs only when told to. */
-function Updates({ version, auto, setAuto }: { version: string; auto: boolean; setAuto: (on: boolean) => void }) {
+function Updates({ version, auto, setAuto, tell, setTell }: { version: string; auto: boolean; setAuto: (on: boolean) => void; tell: boolean; setTell: (on: boolean) => void }) {
   const [busy, setBusy] = useState<'check' | 'install' | null>(null);
   const [found, setFound] = useState<string | null>(null);
   const [said, setSaid] = useState<{ text: string; bad?: boolean } | null>(null);
   const check = async () => {
     setBusy('check'); setSaid(null); setFound(null);
-    try { const v = await api.updateCheck(); setFound(v); if (!v) setSaid({ text: 'You have the newest version.' }); } catch (e) { setSaid({ text: String(e), bad: true }); }
+    try { const v = await api.updateCheck(); setFound(v?.version ?? null); if (!v) setSaid({ text: 'You have the newest version.' }); } catch (e) { setSaid({ text: String(e), bad: true }); }
     setBusy(null);
   };
   const install = async () => {
@@ -49,8 +49,10 @@ function Updates({ version, auto, setAuto }: { version: string; auto: boolean; s
         <div class="btns"><button class="plain" disabled={!!busy} onClick={check}>{busy === 'check' ? 'Checking…' : 'Check for updates'}</button>
           {found && <button class="main" disabled={!!busy} onClick={install}>{busy === 'install' ? 'Downloading…' : `Update to ${found}`}</button>}</div>
         {(said || found) && <p class={'note' + (said?.bad ? ' bad' : '')} role="status">{said?.text ?? `Version ${found} is ready. Your profiles and settings stay.`}</p>}</div>
+      <div><h3>Notices</h3><Switch on={tell} label="Tell me about new versions" set={setTell} />
+        <p class="note">{tell ? 'Edgeless looks on GitHub when it starts and a few times a day. It installs nothing without you.' : 'Off: you hear nothing about new versions.'}</p></div>
       <div><h3>Automatic</h3><Switch on={auto} label="Install updates automatically" set={setAuto} />
-        <p class="note">{auto ? 'When Edgeless starts, it looks on GitHub and installs a newer version. It closes and opens again to do that.' : 'Off: Edgeless only looks when you press the button.'}</p></div>
+        <p class="note">{auto ? 'When Edgeless starts, it looks on GitHub and installs a newer version. It closes and opens again to do that.' : 'Off: you choose when to update.'}</p></div>
     </div>
   );
 }
@@ -104,7 +106,7 @@ export function SettingsPage({ config, status, change, first, say, take, pics, a
         </div>
       </section>
       <section><h2>Updates</h2>
-        <Updates version={first.version} auto={s.autoUpdate} setAuto={(autoUpdate) => set({ autoUpdate })} />
+        <Updates version={first.version} auto={s.autoUpdate} setAuto={(autoUpdate) => set({ autoUpdate })} tell={s.tellUpdates} setTell={(tellUpdates) => set({ tellUpdates, skipVersion: '' })} />
       </section>
       <section><h2>Backups</h2>
         <div class="groups">

@@ -138,9 +138,15 @@ pub struct Settings {
     pub hide_steam_note: bool,
     /// Installs a newer release by itself when Edgeless starts. Off unless the user turns it on.
     pub auto_update: bool,
+    /// Looks for a newer release now and then, and says so. It installs nothing.
+    pub tell_updates: bool,
+    /// A release the user doesn't want to hear about again.
+    pub skip_version: String,
+    /// The newest version whose changes the user has seen.
+    pub seen_version: String,
 }
 impl Default for Settings {
-    fn default() -> Self { Settings { theme: "system".into(), colors: "windows".into(), auto: true, offer: true, ignored: vec![], hotkey: Hotkey::default(), open_in_tray: false, close_to_tray: true, pinned: false, run_as_admin: false, start_from: String::new(), hide_steam_note: false, auto_update: false } }
+    fn default() -> Self { Settings { theme: "system".into(), colors: "windows".into(), auto: true, offer: true, ignored: vec![], hotkey: Hotkey::default(), open_in_tray: false, close_to_tray: true, pinned: false, run_as_admin: false, start_from: String::new(), hide_steam_note: false, auto_update: false, tell_updates: true, skip_version: String::new(), seen_version: String::new() } }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]

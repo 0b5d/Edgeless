@@ -1,3 +1,4 @@
+import { UpdateNotices } from './Update';
 import { render } from 'preact';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { api, soon } from './api';
@@ -137,6 +138,7 @@ function App({ first }: { first: Snapshot }) {
       <main>
         {!profile && <header><h1>{view === 'settings' ? 'Settings' : 'Open windows'}</h1></header>}
         <div class={'scroll' + (profile ? ' first' : '')}>
+          <UpdateNotices version={first.version} seen={config.settings.seenVersion} sawIt={() => store({ ...latest.current, settings: { ...latest.current.settings, seenVersion: first.version } })} />
           {!first.steam && !config.settings.hideSteamNote && <div class="ask" role="status"><div><b>Steam wasn’t found on this PC</b><p>Covers and game names can’t come from a Steam library. Edgeless still finds games by their folders and windows, and can look covers up online, so some may be missing or wrong.</p></div>
             <div class="btns"><button class="plain" onClick={() => store({ ...latest.current, settings: { ...latest.current.settings, hideSteamNote: true } })}>Don’t show again</button></div></div>}
           {profile ? <>

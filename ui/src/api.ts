@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import type { Config, Match, Offer, Program, Rect, Screen, Settings, Snapshot, Status } from './model';
 import { mock } from './mock';
 
+export type Found = { version: string; notes: string[] };
 export type Cover = { url: string; thumb: string; game: string; by: string };
 export type Art = { online: boolean; hasKey: boolean; items: Record<string, { by: string; data: string | null }> };
 export type Area = { rect: Rect | null; screens: Screen[]; others: Rect[]; name: string };
@@ -53,7 +54,10 @@ export const api = {
   importFile: () => call<{ config: Config; whole: boolean; count: number } | null>('import_file'),
   autostart: (on: boolean) => call<boolean>('set_autostart', { on }),
   restartAdmin: () => call<boolean>('restart_admin'),
-  updateCheck: () => call<string | null>('update_check'),
+  updateCheck: () => call<Found | null>('update_check'),
+  updatePending: () => call<Found | null>('update_pending'),
+  updateDismiss: (what: 'later' | 'skip' | 'never') => call<void>('update_dismiss', { what }),
+  onUpdate: (f: (u: Found | null) => void) => on('update', f),
   updateInstall: () => call<void>('update_install'),
   ready: () => call<void>('ready'),
   onStatus: (f: (s: Status) => void) => on('status', f),

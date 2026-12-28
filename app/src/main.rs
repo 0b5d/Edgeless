@@ -35,7 +35,7 @@ fn snapshot(app: State<App>) -> Snapshot {
     Snapshot { config: app.shared.config.lock().unwrap().clone(), status: app.shared.status.lock().unwrap().clone(), autostart: win::autostart(), admin: win::is_admin(), steam: !win::steam_folders().is_empty(), version: env!("CARGO_PKG_VERSION"), goto: app.goto.lock().unwrap().take() }
 }
 /// Every change to the settings goes through here.
-fn keep(app: &App, handle: &AppHandle, mut config: Config, always: bool) -> Result<Config, String> {
+pub(crate) fn keep(app: &App, handle: &AppHandle, mut config: Config, always: bool) -> Result<Config, String> {
     config.tidy();
     let theme = {
         let mut c = app.shared.config.lock().unwrap();
@@ -338,15 +338,18 @@ fn main() {
     let first = !dir.join("config.json").exists();
     let config = load(&dir);
     // Asked once. After a no it simply starts without.
-    if config.settings.run_as_admin && !win::is_admin() && !has("--elevated") && win::start_as_admin(if has("--hidden") { "--elevated --hidden" } else { "--elevated" }) { return; }
+    if config.settings.run_as_admin && !win::is_admin() && !has("--elevated") && win::start_as_admin(if has("--hidden") { "--elevated --hidden" } else if has("--updated") { "--elevated --updated" } else { "--elevated" }) { return; }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .invoke_handler(tauri::generate_handler![
             snapshot, save, make_profile, act, icon, browse, try_match, pick_area, area_start, area_show, area_move, area_done, offer_start, offer_show, offer_answer, backups, restore, export_file, import_file,
-            set_autostart, accent, restart_admin, close_window, ready, update::update_check, update::update_install, art::art, art::art_find, art::art_put, art::art_search, art::art_fetch, art::art_file, art::art_settings, art::art_key_page
+            set_autostart, accent, restart_admin, close_window, ready, update::update_check, update::update_install, update::update_pending, update::update_dismiss, art::art, art::art_find, art::art_put, art::art_search, art::art_fetch, art::art_file, art::art_settings, art::art_key_page
         ])
         .setup(move |app| {
             art::lock_old_key(&dir);
+            let mut config = config.clone();
+            // A new installation has nothing to catch up on.
+            if first { config.settings.seen_version = env!("CARGO_PKG_VERSION").into(); }
             let auto = CheckMenuItem::with_id(app, "auto", "Apply profiles automatically", true, config.settings.auto, None::<&str>)?;
             let shared = Arc::new(Shared { config: Mutex::new(config), status: Mutex::new(Status::default()), dir });
             let _ = shared.save(&shared.config.lock().unwrap());
@@ -376,6 +379,7 @@ fn main() {
                 &MenuItem::with_id(app, "open", "Open Edgeless", true, None::<&str>)?, &auto,
                 &PredefinedMenuItem::separator(app)?, &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
             ])?;
+            app.manage(update::News::default());
             TrayIconBuilder::with_id("tray").icon(app.default_window_icon().unwrap().clone()).tooltip("Edgeless").menu(&menu).show_menu_on_left_click(false)
                 .on_menu_event(|h, e| match e.id.as_ref() {
                     "open" => show(h),
@@ -391,9 +395,10 @@ fn main() {
                 .on_tray_icon_event(|t, e| if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e { show(t.app_handle()); })
                 .build(app)?;
             // Opening it again while it's in the tray shows the window, whatever this is set to.
-            let quiet = std::env::args().any(|a| a == "--hidden") || (app.state::<App>().shared.config.lock().unwrap().settings.open_in_tray && !std::env::args().any(|a| a == "--takeover"));
+            // After an update the user asked for, the window comes back whatever it's set to.
+            let quiet = std::env::args().any(|a| a == "--hidden") || (app.state::<App>().shared.config.lock().unwrap().settings.open_in_tray && !std::env::args().any(|a| a == "--takeover" || a == "--updated"));
             if first || !quiet { show(app.handle()); }
-            update::at_start(app.handle());
+            update::watch(app.handle());
             Ok(())
         })
         // Alt+F4, or Close on the taskbar. On the overlay it's the same as Cancel.

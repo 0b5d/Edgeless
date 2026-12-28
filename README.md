@@ -16,7 +16,7 @@ Edgeless removes a window's title bar and borders and puts it where you want it:
 - **Shortcut:** Ctrl + Alt + B makes the window you're using borderless, or puts it back. You can change it.
 - **Covers:** from your Steam library, the Steam store and, with your own free key, SteamGridDB.
 - **Backups:** automatic copies, plus export and import.
-- **Updates:** check from Settings. Installing them automatically is optional and off by default.
+- **Updates:** when a new version is out, the open window says so, with no pop-ups, and you update, put it off, skip it or turn the notices off. Installing automatically is optional and off by default.
 
 ## Install
 
@@ -30,7 +30,7 @@ The app isn't code-signed, so Windows may say "Windows protected your PC". Choos
 - No keyboard, mouse or window hooks, nothing loaded into other programs, and no process is ever opened. Windows are changed only with the ordinary calls that move and style them.
 - Every change to a window is remembered, so it can be put back, even after a restart.
 - Running as administrator is your choice and off by default. It's only needed for games that run as administrator themselves.
-- No account and no telemetry. It goes online for covers (Steam, SteamGridDB), which you can turn off, and for updates (GitHub), only when you press the button or turn automatic updates on.
+- No account and no telemetry. It goes online for covers (Steam, SteamGridDB), which you can turn off, and for updates (GitHub), which stops if you turn off update notices and automatic updates.
 - A SteamGridDB key is stored encrypted for your Windows account.
 - Settings live in `%APPDATA%\Edgeless`.
 
@@ -51,9 +51,9 @@ Built on Linux and cross-compiled. Needs mingw-w64, NSIS, Node, Rust, and the Ru
 
 ## Releasing a new version
 
-1. Raise the version in the three `Cargo.toml` files, `app/tauri.conf.json` and `installer.nsi`.
+1. Rewrite `ui/src/news.ts`, and raise the version in the three `Cargo.toml` files, `app/tauri.conf.json` and `installer.nsi`.
 2. Run `./build.sh`.
-3. Publish a GitHub release tagged `vX.Y.Z` with `Edgeless-Setup.exe` attached under that exact name. Installed copies find it from there.
+3. Publish a GitHub release tagged `vX.Y.Z` with `Edgeless-Setup.exe` attached under that exact name. Installed copies find it from there, and show the `- ` lines of its text as what's new.
 
 ## License
 

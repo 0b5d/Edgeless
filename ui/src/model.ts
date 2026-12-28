@@ -12,7 +12,7 @@ export type Profile = {
   onTop: boolean; maximize: boolean; removeMenu: boolean; hideTaskbar: boolean; taskbarBack: boolean; mute: boolean; delay: number; keepCursor: boolean; hideCursor: boolean; reverse: boolean; redraw: boolean; nudge: boolean;
 };
 export type Hotkey = { on: boolean; ctrl: boolean; alt: boolean; shift: boolean; win: boolean; vk: number; name: string };
-export type Settings = { theme: string; colors: string; auto: boolean; offer: boolean; ignored: Program[]; hotkey: Hotkey; openInTray: boolean; closeToTray: boolean; pinned: boolean; runAsAdmin: boolean; startFrom: string; hideSteamNote: boolean; autoUpdate: boolean };
+export type Settings = { theme: string; colors: string; auto: boolean; offer: boolean; ignored: Program[]; hotkey: Hotkey; openInTray: boolean; closeToTray: boolean; pinned: boolean; runAsAdmin: boolean; startFrom: string; hideSteamNote: boolean; autoUpdate: boolean; tellUpdates: boolean; skipVersion: string; seenVersion: string };
 export type Config = { profiles: Profile[]; areas: SavedArea[]; settings: Settings };
 export type Trouble = 'admin' | 'busy' | 'fights' | 'noScreen' | 'failed';
 export type Open = { id: number; title: string; exe: string; path: string; profile: string | null; on: boolean; game: boolean; released: boolean; waiting: boolean; trouble: Trouble | null; rect: Rect; client: [number, number] };
