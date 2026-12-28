@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Edgeless",
+  "version": "1.4.0",
+  "identifier": "local.edgeless.app",
+  "build": { "frontendDist": "../ui/dist" },
+  "app": {
+    "windows": [],
+    "security": { "csp": "default-src 'self'; img-src 'self' data: https://*.steamstatic.com https://*.steamgriddb.com; font-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost" }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.png", "icons/icon.ico"] }
+}
