@@ -15,7 +15,7 @@ export const soon = (f: () => void) => { let done = false; const go = () => { if
 
 const real = '__TAURI_INTERNALS__' in window;
 const call = <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => (real ? invoke<T>(cmd, args) : (mock.call(cmd, args) as Promise<T>));
-const on = <T,>(name: string, f: (t: T) => void) => { if (real) listen<T>(name, (e) => f(e.payload)); else mock.on(name, f as (x: unknown) => void); };
+const on = <T,>(name: string, f: (t: T) => void): Promise<unknown> => { if (real) return listen<T>(name, (e) => f(e.payload)); mock.on(name, f as (x: unknown) => void); return Promise.resolve(); };
 export const api = {
   /** Which of our windows this is. */
   label: real ? getCurrentWindow().label : mock.label,

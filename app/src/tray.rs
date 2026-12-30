@@ -10,7 +10,7 @@ use zones_sys::{service::Msg, win::Program};
 type Choices = (String, String, Vec<(String, String, bool)>);
 /// What the menu says, so it's only built again when that changed.
 #[derive(Clone, PartialEq, Default)]
-struct Shown { auto: bool, zones: bool, screens: Vec<Choices>, app: Option<(Program, Mode)> }
+struct Shown { auto: bool, zones: bool, screens: Vec<Choices>, app: Option<(Program, (Mode, bool))> }
 
 fn now(app: &App) -> Shown {
     let c = app.shared.config.lock().unwrap().clone();
@@ -25,7 +25,7 @@ fn now(app: &App) -> Shown {
             (m.id.clone(), m.name.clone(), z.layouts.iter().filter(|l| Some(&l.id) == on || !l.across && !l.hidden && l.suits(m.full.w, m.full.h)).map(|l| (l.id.clone(), label(l), Some(&l.id) == on)).collect())
         }).collect()
     };
-    let last = s.last.map(|p| { let mode = z.look(&p.exe).mode; let name = z.app(&p.exe).map(|a| a.name.clone()).unwrap_or(p.name.clone()); (Program { name, ..p }, mode) });
+    let last = s.last.map(|p| { let mode = (z.look(&p.exe).mode, z.look(&p.exe).bar); let name = z.app(&p.exe).map(|a| a.name.clone()).unwrap_or(p.name.clone()); (Program { name, ..p }, mode) });
     Shown { auto: c.settings.auto, zones: true, screens, app: last }
 }
 fn keys(k: &Keys, n: u8) -> String { [(k.win, "Win"), (k.ctrl, "Ctrl"), (k.alt, "Alt"), (k.shift, "Shift")].iter().filter(|x| x.0).map(|x| format!("{}+", x.1)).collect::<String>() + &n.to_string() }
@@ -47,8 +47,8 @@ fn menu(h: &AppHandle, s: &Shown) -> tauri::Result<Menu<Wry>> {
             m.append(&Submenu::with_items(h, title, true, &items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect::<Vec<_>>())?)?;
         }
         if let Some((Program { exe, name, .. }, mode)) = &s.app {
-            let items = [(Mode::Default, "default", "Keep its title bar"), (Mode::Borderless, "borderless", "Borderless"), (Mode::Alone, "alone", "Leave it alone")].into_iter()
-                .map(|(m, id, text)| CheckMenuItem::with_id(h, format!("mode|{id}|{exe}"), text, true, m == *mode, None::<&str>)).collect::<tauri::Result<Vec<_>>>()?;
+            let items = [(Mode::Default, false, "default", "Keep its title bar"), (Mode::Borderless, false, "borderless", "Borderless"), (Mode::Borderless, true, "bar", "Borderless + title on hover"), (Mode::Alone, false, "alone", "Leave it alone")].into_iter()
+                .map(|(m, bar, id, text)| CheckMenuItem::with_id(h, format!("mode|{id}|{exe}"), text, true, m == mode.0 && (m != Mode::Borderless || bar == mode.1), None::<&str>)).collect::<tauri::Result<Vec<_>>>()?;
             m.append(&Submenu::with_items(h, format!("{} in a zone", plain(name)), true, &items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect::<Vec<_>>())?)?;
         }
         m.append(&MenuItem::with_id(h, "flash", "Show the zones", true, None::<&str>)?)?;
@@ -78,13 +78,14 @@ pub fn create(app: &tauri::App) -> tauri::Result<()> {
                 ["use", "", l] => change(&|c| c.zones.across = l.to_string()),
                 ["use", s, l] => change(&|c| { c.zones.screens.insert(s.to_string(), l.to_string()); }),
                 ["mode", m, exe] => {
-                    let mode = match *m { "borderless" => Mode::Borderless, "alone" => Mode::Alone, _ => Mode::Default };
+                    let mode = match *m { "borderless" | "bar" => Mode::Borderless, "alone" => Mode::Alone, _ => Mode::Default };
                     let (name, path) = app.zones.shared.status.lock().unwrap().last.clone().filter(|p| p.exe == *exe).map(|p| (p.name, p.path)).unwrap_or_default();
                     change(&|c| {
                         let z = &mut c.zones;
                         let base = z.settings.base.clone();
                         let at = z.apps.iter().position(|a| a.exe == *exe).unwrap_or_else(|| { z.apps.push(Profile { exe: exe.to_string(), name: name.clone(), path: path.clone(), look: base, ..Default::default() }); z.apps.len() - 1 });
                         z.apps[at].look.mode = mode;
+                        if mode == Mode::Borderless { z.apps[at].look.bar = *m == "bar"; }
                     });
                 }
                 ["flash"] => app.zones.send(Msg::Flash(None)),

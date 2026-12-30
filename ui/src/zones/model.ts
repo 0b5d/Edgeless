@@ -3,7 +3,7 @@ export type { Rect, Zone };
 export type Layout = { id: string; name: string; w: number; h: number; zones: Zone[]; gap: number; rim: number; key: number; across: boolean; hidden?: boolean };
 export type Mode = 'default' | 'borderless' | 'alone';
 export type Paint = 'app' | 'accent' | 'dark' | 'light' | 'custom';
-export type Look = { mode: Mode; paint: Paint; color: string };
+export type Look = { mode: Mode; bar: boolean; paint: Paint; color: string };
 export type Profile = Look & { exe: string; name: string; path: string; range?: number; homes: Record<string, number> };
 /** Lets you choose another zone for the borderless app in front. */
 export type Swap = { on: boolean; ctrl: boolean; alt: boolean; shift: boolean; win: boolean; vk: number; name: string };
@@ -12,7 +12,7 @@ export type Keys = { on: boolean; ctrl: boolean; alt: boolean; shift: boolean; w
 export type Triggers = { button: boolean; doubleClick: boolean; winUp: boolean; top: boolean; opened: boolean; other: boolean };
 export type Button = 'left' | 'middle' | 'right' | 'back' | 'forward';
 export type Settings = {
-  triggers: Triggers; zoneClick: { on: boolean; button: Button }; shiftDrag: boolean; shiftFull: boolean; pick: 'center' | 'overlap' | 'mouse'; tie: 'closest' | 'smallest' | 'largest'; again: 'restore' | 'fill' | 'stay'; follow: 'home' | 'nearest' | 'nothing';
+  triggers: Triggers; zoneClick: { on: boolean; button: Button }; shiftDrag: boolean; shiftFull: boolean; pick: 'center' | 'overlap' | 'mouse'; tie: 'closest' | 'smallest' | 'largest'; again: 'restore' | 'fill' | 'stay'; follow: 'home' | 'nearest' | 'nothing'; reopen: 'listed' | 'all' | 'never';
   flash: boolean; sizes: boolean; range: number; delay: number; base: Look; square: boolean; squareBare: boolean; calm: boolean; keys: Keys; swap: Swap; undoOnQuit: boolean;
 };
 /** What the user makes and chooses here. It's a part of everything Edgeless keeps. */
@@ -21,7 +21,7 @@ export type Zoning = { on: boolean; layouts: Layout[]; screens: Record<string, s
 export type Screen = { id: string; name: string; full: Rect; work: Rect; primary: boolean; scale: number };
 export type Open = { id: number; title: string; exe: string; path: string; zone: number | null; layout: string | null };
 export type Program = { exe: string; name: string; path: string };
-export type Status = { screens: Screen[]; desk: Rect; ready: Layout[]; windows: Open[]; last: Program | null; refused: string[]; keysTaken: number[]; swapTaken: boolean; fancyZones: boolean; zonesApp: boolean };
+export type Status = { screens: Screen[]; desk: Rect; ready: Layout[]; windows: Open[]; looked: boolean; last: Program | null; refused: string[]; keysTaken: number[]; swapTaken: boolean; fancyZones: boolean; zonesApp: boolean };
 export type Found = { layout: Layout; have: boolean };
 export type Draw = { layout: string; area: Rect; full: Rect; name: string };
 

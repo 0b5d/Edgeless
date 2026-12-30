@@ -23,7 +23,7 @@ pub(crate) fn set_tops(t: Vec<Top>) -> bool { let mut now = TOPS.lock().unwrap()
 /// A window the bar can slide over right now.
 struct Over { w: Id, view: Rect, look: Look, range: i32, round: bool }
 fn all(e: &Engine) -> Vec<Over> {
-    let mut l: Vec<Over> = e.held.iter().filter(|(_, m)| m.bare.is_some()).map(|(w, m)| Over { w: *w, view: m.view, look: e.config.look(&m.exe).clone(), range: e.config.range(&m.exe), round: !e.config.settings.square_bare }).collect();
+    let mut l: Vec<Over> = e.held.iter().filter(|(_, m)| m.bare.is_some() && e.config.look(&m.exe).bar).map(|(w, m)| Over { w: *w, view: m.view, look: e.config.look(&m.exe).clone(), range: e.config.range(&m.exe), round: !e.config.settings.square_bare }).collect();
     l.extend(tops().into_iter().filter_map(|t| Some(Over { w: t.id, view: win::inside(t.id)?, look: t.look, range: t.range, round: false })));
     l.retain(|o| !win::iconic(o.w));
     l

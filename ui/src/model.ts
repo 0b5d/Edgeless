@@ -17,7 +17,7 @@ export type Settings = { theme: string; colors: string; auto: boolean; offer: bo
 export type Config = { zones: Zoning;  profiles: Profile[]; areas: SavedArea[]; settings: Settings };
 export type Trouble = 'admin' | 'busy' | 'fights' | 'noScreen' | 'failed';
 export type Open = { id: number; title: string; exe: string; path: string; profile: string | null; on: boolean; game: boolean; released: boolean; waiting: boolean; trouble: Trouble | null; rect: Rect; client: [number, number]; moved: Size | null };
-export type Status = { windows: Open[]; screens: Screen[]; hotkeyOk: boolean; front: number };
+export type Status = { windows: Open[]; screens: Screen[]; hotkeyOk: boolean; front: number; looked: boolean };
 export type Snapshot = { zones: ZoneStatus; config: Config; status: Status; autostart: boolean; admin: boolean; steam: boolean; version: string; goto: string | null };
 export type Offer = { id: number; app: Program };
 

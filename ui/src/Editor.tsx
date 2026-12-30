@@ -37,7 +37,7 @@ function ZonePick({ zoning, zones, now, set, openZones }: { zoning: Zoning; zone
 }
 
 export function Editor({ p, edit, screens, tab, setTab, pick, client, away, areas, profiles, save, change, rename, forget, zoning, zones, openZones }: { zoning: Zoning; zones: ZoneStatus; openZones: () => void; away: { size: Profile['size']; back: () => void } | null; p: Profile; areas: SavedArea[]; profiles: Profile[]; save: (r: Rect) => void; change: (id: string, r: Rect) => void; rename: (a: SavedArea) => void; forget: (a: SavedArea) => void; edit: (c: Partial<Profile>) => void; screens: Screen[]; tab: Tab; setTab: (t: Tab) => void; pick: (r: Rect, saved?: SavedArea) => void; client?: Rect }) {
-  const clone = p.mode === 'clone', { size } = p, bar = { mode: 'borderless' as const, ...p.barLook };
+  const clone = p.mode === 'clone', { size } = p, bar = { mode: 'borderless' as const, bar: true, ...p.barLook };
   /** A 16:9 area in the middle, to start from. */
   const middle = (): Rect => { const s = screenOf(screens, client)?.rect ?? { x: 0, y: 0, w: 1920, h: 1080 }; const w = Math.min(s.w, Math.round((s.h * 16) / 9)), h = Math.min(s.h, Math.round((w * 9) / 16)); return { x: s.x + Math.round((s.w - w) / 2), y: s.y + Math.round((s.h - h) / 2), w, h }; };
   const own = size.kind === 'area' ? size.rect : null, saved = size.kind === 'saved' ? areas.find((a) => a.id === size.id) : undefined, area = own ?? saved?.rect ?? null;

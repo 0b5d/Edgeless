@@ -837,7 +837,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "edgeless"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "base64 0.22.1",
  "edgeless-core",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "edgeless-core"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "regex-lite",
  "serde",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "edgeless-sys"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "base64 0.22.1",
  "edgeless-core",
@@ -4706,7 +4706,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zones-core"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4714,7 +4714,7 @@ dependencies = [
 
 [[package]]
 name = "zones-sys"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "base64 0.22.1",
  "png",

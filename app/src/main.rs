@@ -308,7 +308,7 @@ pub(crate) fn show(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let theme = app.state::<App>().shared.config.lock().unwrap().settings.theme.clone();
-        let (mut w, mut h) = (1716.0, 1040.0);
+        let (mut w, mut h) = (1459.0, 884.0);
         if let Some(m) = app.primary_monitor().ok().flatten() {
             let s = m.size().to_logical::<f64>(m.scale_factor());
             (w, h) = (f64::min(w, s.width - 40.0), f64::min(h, s.height - 90.0));

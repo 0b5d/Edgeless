@@ -1,8 +1,16 @@
-# Edgeless 
+# Edgeless
 
 A small Windows tray app that makes games and apps borderless, by profile.
 
-![Edgeless, shown with made-up profiles](docs/screenshot.png)
+![Zones drawn over an ultrawide screen: a wide middle zone with a narrow one on each side](docs/zones-on-screen.png)
+
+| Light | Dark |
+| --- | --- |
+| ![The main window in light mode](docs/main-light.png) | ![The main window in dark mode](docs/main-dark.png) |
+
+![The Zones page with saved layouts](docs/zones.png)
+
+*Pictures of the interface with made-up apps and screens.*
 
 Edgeless removes a window's title bar and borders and puts it where you want it: the whole screen or an area you draw. It doesn't upscale or filter the picture.
 
@@ -14,7 +22,8 @@ Edgeless removes a window's title bar and borders and puts it where you want it:
 - **Zones:** split your screens into zones, and maximizing a window fills its zone instead of the whole screen. Place zones anywhere, switch layouts with a shortcut, choose what each app does, and import layouts from FancyZones. Zones can have a mouse button of their own on the maximize button, and a profile can use a zone as its area. Off until you turn it on.
 - **Clone mode:** shows a live copy of a window, for games that won't resize and for cutting off parts of the picture.
 - **Per profile:** keep on top, mute in the background, hide the taskbar, keep the cursor inside, wait before applying, and more.
-- **Between zones:** a profile can let its window move to any zone. It's borderless there with the profile's own settings, and opens in its own area again next time.
+- **Between zones:** a profile can let its window move to any zone. It's borderless there with the profile's own settings, and opens in the zone it was in last.
+- **Last zone:** apps in your list go back to the zone they were in when you open them again.
 - **Pick another zone:** Ctrl + Win + Middle click shows your zones, and the borderless app you're using goes to the one you click. Made for games without a title bar. You can change the shortcut.
 - **Shortcut:** Ctrl + Alt + B makes the window you're using borderless, or puts it back. You can change it.
 - **Covers:** from your Steam library, the Steam store and, with your own free key, SteamGridDB.

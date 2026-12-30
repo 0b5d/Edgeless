@@ -389,7 +389,9 @@ mod t {
             check!("after a crash the frame is still off", !win::captioned(d), "");
             let first = std::fs::read_to_string(dir.join("zones-log.txt")).unwrap_or_default();
             t = Tool::start(&exe, &dir);
-            check!("starting again gives it back", win::captioned(d), "{:x}", win::style(d));
+            wait(1500);
+            let last: std::collections::BTreeMap<String, zones_sys::engine::Last> = serde_json::from_str(&std::fs::read_to_string(dir.join("zones-last.json")).unwrap()).unwrap();
+            check!("starting again puts it back in its zone, borderless", !win::captioned(d) && last.values().any(|l| near(d, l.at) && !l.normal.near(&l.at, 30)), "{:x} {:?} {last:?}", win::style(d), win::seen(d));
             put(d, Rect::new(1800, 100, 800, 600));
             show(d, SW_MAXIMIZE); wait(300);
             check!("and still does its job", near(d, t.zone("thirds", 1)) && !win::captioned(d), "{:?}", win::seen(d));

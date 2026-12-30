@@ -15,42 +15,42 @@ const screens: Screen[] = [
 ];
 const apps = { quest: app('paperquest.exe', 'Paper Quest', '#7a4a9c'), ff: app('ffres.exe', 'Castle Story', '#31508f'), hook: app('skyracer.exe', 'Skyracer', '#b5822a'), long: app('islandfarm.exe', 'Island Farm (Demo)', '#2d7d46'), note: app('notepad.exe', 'Notepad', '#2f9bd6'), zen: app('browser.exe', 'Web Browser', '#e0573c') };
 const lay = (id: string, name: string, w: number, h: number, key: number, z: [number, number, number, number][], gap = 0): Layout => ({ id, name, w, h, gap, rim: gap, key, across: false, zones: z.map(([x, y, a, b]) => ({ x: x / w, y: y / h, w: a / w, h: b / h })) });
-const plainLook = { mode: 'default', paint: 'app', color: '#10252f' } as const;
+const plainLook = { mode: 'default', bar: true, paint: 'app', color: '#10252f' } as const;
 const zoning: Zoning = {
   on: !q.has('off'), asOne: false, across: '', screens: { wide: 'wide', side: 'full' },
   layouts: [lay('thirds', 'Three splits', 3840, 1440, 1, [[0, 0, 1280, 1440], [1280, 0, 1280, 1440], [2560, 0, 1280, 1440]]), lay('wide', '16:9 center', 3840, 1440, 2, [[0, 0, 640, 1440], [640, 0, 2560, 1440], [3200, 0, 640, 1440]]), lay('stack', 'Main and stack', 3840, 1440, 3, [[0, 0, 2560, 1440], [2560, 0, 1280, 720], [2560, 720, 1280, 720]]), lay('float', 'Floating 16:9', 3840, 1440, 4, [[0, 0, 960, 1440], [960, 180, 1920, 1080], [2880, 0, 960, 1440]]),
     lay('full', 'Whole screen', 1920, 1080, 1, [[0, 0, 1920, 1080]]), lay('halves', 'Halves', 1920, 1080, 2, [[0, 0, 960, 1080], [960, 0, 960, 1080]])],
   apps: q.has('noapps') ? [] : [{ ...plainLook, exe: 'browser.exe', name: 'Web Browser', path: apps.zen.path, homes: { wide: 1 } }, { ...plainLook, mode: 'borderless', exe: 'music.exe', name: 'Music Player', path: 'C:\\Apps\\music.exe', range: 18, homes: { wide: 2 } }],
-  settings: { triggers: { button: true, doubleClick: true, winUp: true, top: true, opened: true, other: true }, zoneClick: { on: false, button: 'middle' }, shiftDrag: true, shiftFull: true, pick: 'center', tie: 'closest', again: 'restore', follow: 'home', flash: true, sizes: true, range: 10, delay: 150, base: { ...plainLook }, square: false, squareBare: false, calm: true, keys: { on: true, ctrl: true, alt: true, shift: false, win: false }, swap: { on: true, ctrl: true, alt: false, shift: false, win: true, vk: 4, name: 'Middle click' }, undoOnQuit: false },
+  settings: { triggers: { button: true, doubleClick: true, winUp: true, top: true, opened: true, other: true }, zoneClick: { on: false, button: 'middle' }, shiftDrag: true, shiftFull: true, pick: 'center', tie: 'closest', again: 'restore', follow: 'home', reopen: 'listed', flash: true, sizes: true, range: 10, delay: 150, base: { ...plainLook }, square: false, squareBare: false, calm: true, keys: { on: true, ctrl: true, alt: true, shift: false, win: false }, swap: { on: true, ctrl: true, alt: false, shift: false, win: true, vk: 4, name: 'Middle click' }, undoOnQuit: false },
 };
 const zwin = (id: number, a: Program, title: string, zone: number | null): ZoneOpen => ({ id, title, exe: a.exe, path: a.path, zone, layout: zone === null ? null : 'wide' });
 const zones: ZoneStatus = {
   screens: [{ id: 'wide', name: 'Ultrawide', full: screens[0].rect, work: screens[0].work, primary: true, scale: 1 }, { id: 'side', name: 'Side screen', full: q.has('portrait') ? { x: 3840, y: -300, w: 1080, h: 1920 } : screens[1].rect, work: q.has('portrait') ? { x: 3840, y: -300, w: 1080, h: 1920 } : screens[1].work, primary: false, scale: 1 }].slice(0, q.has('one') ? 1 : 2), desk: { x: 0, y: 0, w: 5760, h: 1392 }, ready: structuredClone(zoning.layouts),
-  windows: [zwin(5, apps.zen, 'News - Web Browser', 1), zwin(4, apps.note, 'notes.txt - Notepad', 0), zwin(9, app('files.exe', 'Files', '#d99a1c'), 'Pictures', null)], last: null, refused: [], keysTaken: q.has('taken') ? [3] : [], swapTaken: q.has('taken'), fancyZones: q.has('fancy'), zonesApp: q.has('zonesapp'),
+  windows: q.has('looking') ? [] : [zwin(5, apps.zen, 'News - Web Browser', 1), zwin(4, apps.note, 'notes.txt - Notepad', 0), zwin(9, app('files.exe', 'Files', '#d99a1c'), 'Pictures', null)], last: null, looked: !q.has('looking'), refused: [], keysTaken: q.has('taken') ? [3] : [], swapTaken: q.has('taken'), fancyZones: q.has('fancy'), zonesApp: q.has('zonesapp'),
 };
 let config: Config = {
   zones: zoning,
   profiles: q.has('empty') ? [] : [prof('a', apps.quest), prof('b', apps.ff, { size: { kind: 'screen', id: q.has('gone') ? 'x' : screens[0].id } }), prof('c', apps.hook, { size: q.has('saved') ? { kind: 'saved', id: 'm' } : { kind: 'area', rect: middle }, ...(q.has('clone') ? { mode: 'clone' } : {}) }), prof('d', apps.long, { size: { kind: 'area', rect: { x: 0, y: 0, w: 1920, h: 1440 } }, fit: 'aspect' }), prof('e', apps.note, { game: false, enabled: false, size: { kind: 'area', rect: { x: 3840, y: 0, w: 1280, h: 1440 } } })],
   areas: q.has('saved') ? [{ id: 'm', name: 'Middle', rect: middle }, { id: 'l', name: 'Left side', rect: { x: 0, y: 0, w: 2560, h: 1440 } }, ...(q.has('tall') ? [{ id: 't', name: 'Tall top', rect: { x: 3840, y: 0, w: 1440, h: 1080 } }, { id: 'x', name: 'Across', rect: { x: 4000, y: 0, w: 2000, h: 1000 } }, { id: 'f', name: 'Fifth', rect: { x: 3840, y: 360, w: 1280, h: 720 } }] : [])] : [],
-  settings: { theme: q.get('theme') ?? 'light', colors: q.has('neutral') ? 'neutral' : 'windows', auto: true, offer: true, ignored: q.has('ignored') ? [apps.zen] : [], hotkey: { on: true, ctrl: true, alt: true, shift: false, win: false, vk: 66, name: 'B' }, openInTray: false, closeToTray: true, pinned: false, autoUpdate: false, tellUpdates: true, skipVersion: '', seenVersion: q.has('updated') ? '' : '1.10.0', runAsAdmin: false, startFrom: '', hideSteamNote: false },
+  settings: { theme: q.get('theme') ?? 'light', colors: q.has('neutral') ? 'neutral' : 'windows', auto: true, offer: true, ignored: q.has('ignored') ? [apps.zen] : [], hotkey: { on: true, ctrl: true, alt: true, shift: false, win: false, vk: 66, name: 'B' }, openInTray: false, closeToTray: true, pinned: false, autoUpdate: false, tellUpdates: true, skipVersion: '', seenVersion: q.has('updated') ? '' : '1.11.0', runAsAdmin: false, startFrom: '', hideSteamNote: false },
 };
 const win = (id: number, a: Program, title: string, profile: string | null, more: Partial<Open> = {}): Open => ({ id, title, exe: a.exe, path: a.path, profile, on: false, game: false, released: false, waiting: false, trouble: null, rect: { x: 300, y: 200, w: 1296, h: 759 }, client: [1280, 720], moved: null, ...more });
 const newer = app('robotgarden.exe', 'Robot Garden', '#3e7c8a');
-const status: Status = { screens, hotkeyOk: !q.has('nokey'), front: 0, windows: q.has('empty') ? [win(5, apps.zen, 'News — Web Browser', null)] : [
+const status: Status = { screens, hotkeyOk: !q.has('nokey'), looked: !q.has('looking'), front: 0, windows: q.has('empty') ? [win(5, apps.zen, 'News — Web Browser', null)] : [
   win(1, apps.hook, 'Skyracer - FPS: 60.00', 'c', { on: !q.get('trouble') || q.get('trouble') === 'fights', game: true, trouble: (q.get('trouble') as never) ?? null }), win(2, apps.quest, 'Paper Quest', 'a', { game: true, released: true }), win(3, newer, 'Robot Garden', null, { game: true }), win(4, apps.note, 'notes.txt - Notepad', 'e'), win(5, apps.zen, 'News — Web Browser', null)] };
 const art = { online: !q.has('offline'), hasKey: q.has('key'), items: {} as Record<string, { by: string; data: string | null }> };
 const ears: Record<string, ((x: unknown) => void)[]> = {};
 const tell = (name: string, x: unknown) => ears[name]?.forEach((f) => f(x));
 const chan = 'BroadcastChannel' in window ? new BroadcastChannel('edgeless-mock') : null;
 chan?.addEventListener('message', (e) => tell(e.data[0], e.data[1]));
-const found = { version: '1.10.0', notes: ['A first change that came with it.', 'And a second one.'] };
+const found = { version: '1.11.0', notes: ['A first change that came with it.', 'And a second one.'] };
 export const mock = {
   label: q.get('view') ?? 'main', log: [] as unknown[], tell, get config() { return config; }, status,
   on: (n: string, f: (x: unknown) => void) => { (ears[n] ??= []).push(f); },
   async call(cmd: string, a: Record<string, any> = {}): Promise<unknown> {
     mock.log.push([cmd, structuredClone(a)]);
     switch (cmd) {
-      case 'snapshot': return structuredClone({ config, zones, status, autostart: false, admin: q.has('admin'), steam: !q.has('nosteam'), version: '1.10.0', goto: q.get('goto') });
+      case 'snapshot': return structuredClone({ config, zones, status, autostart: false, admin: q.has('admin'), steam: !q.has('nosteam'), version: '1.11.0', goto: q.get('goto') });
       case 'save': config = structuredClone(a.config); return config;
       case 'update_check': if (q.has('nowifi')) throw 'Couldn’t reach the update site. Check your internet connection.'; return q.has('update') ? found : null;
       case 'update_pending': return q.has('update') ? found : null;

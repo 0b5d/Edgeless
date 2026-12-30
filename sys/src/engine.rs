@@ -7,7 +7,7 @@ use edgeless_core::{detect::{self, App, Known}, games, geometry, model::*};
 use serde::{Deserialize, Serialize};
 use zones_sys::{bar::{Ask, Spot, Top}, service};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::{mpsc::{channel, Receiver, RecvTimeoutError, Sender}, Arc, Mutex},
     time::{Duration, Instant},
@@ -67,7 +67,7 @@ pub struct Open {
 }
 #[derive(Clone, Serialize, PartialEq, Default, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct Status { pub windows: Vec<Open>, pub screens: Vec<Screen>, pub hotkey_ok: bool, pub front: Id }
+pub struct Status { pub windows: Vec<Open>, pub screens: Vec<Screen>, pub hotkey_ok: bool, pub front: Id, /** False until the open windows have been looked at. */ pub looked: bool }
 
 pub struct Shared { pub config: Mutex<Config>, pub status: Mutex<Status>, pub dir: PathBuf }
 impl Shared {
@@ -103,7 +103,7 @@ pub fn write_file(path: &std::path::Path, text: &str) -> Result<(), String> {
 /// What has to survive a restart: how changed windows were, and which programs are muted.
 #[derive(Serialize, Deserialize, Default, PartialEq, Clone)]
 #[serde(default)]
-struct Kept { windows: Vec<Before>, muted: Vec<String>, moved: Vec<(Id, u32, Size)> }
+struct Kept { windows: Vec<Before>, muted: Vec<String>, moved: Vec<(Id, u32, Size)>, /** The zone each profile was in last, for when it's opened again. */ last: BTreeMap<String, Size> }
 
 /// A window Edgeless has changed.
 struct Held {
@@ -212,6 +212,7 @@ impl<F: Fn(Out)> Engine<F> {
         h.tries = 0;
         self.place(&mut h, false);
         let t = h.trouble;
+        zones_sys::log!("{exe} borderless{} at {:?}{}", if h.profile.is_some() { " by its profile" } else { "" }, h.goal, t.map_or(String::new(), |t| format!(", but: {t:?}")));
         self.held.insert(id, h);
         self.remember();
         t
@@ -262,13 +263,21 @@ impl<F: Fn(Out)> Engine<F> {
         let r = window::restore(&h.before);
         zones_sys::service::hand_back(id);
         self.kept.windows.retain(|b| b.id != id);
+        zones_sys::log!("{} has its frame back", h.exe);
         self.focus(true);
         self.remember();
         r.err()
     }
 
+    /// The user put it back, so next time it opens in its own area.
+    fn forget(&mut self, id: Id) { if let Some(p) = self.held.get(&id).and_then(|h| h.profile.as_ref()) { self.kept.last.remove(p); } }
     fn remember(&mut self) {
-        let mut k = Kept { windows: self.held.values().map(|h| h.before.clone()).collect(), muted: self.muted.iter().cloned().collect(), moved: self.held.values().filter_map(|h| Some((h.before.id, h.before.pid, h.moved.clone()?))).collect() };
+        let mut k = Kept { windows: self.held.values().map(|h| h.before.clone()).collect(), muted: self.muted.iter().cloned().collect(), moved: self.held.values().filter_map(|h| Some((h.before.id, h.before.pid, h.moved.clone()?))).collect(), last: self.kept.last.clone() };
+        for h in self.held.values() {
+            let Some(p) = h.profile.as_deref().and_then(|p| self.config.profile(p)) else { continue };
+            match &h.moved { Some(m) if p.in_zones => { k.last.insert(p.id.clone(), m.clone()); } _ => { k.last.remove(&p.id); } }
+        }
+        k.last.retain(|p, _| self.config.profile(p).is_some_and(|p| p.in_zones));
         // From an earlier run, still open and not picked up again yet.
         for b in &self.kept.windows { if !k.windows.iter().any(|x| x.id == b.id) && window::exists(b.id, b.pid) { k.windows.push(b.clone()); } }
         for m in &self.kept.moved { if !self.held.contains_key(&m.0) && k.windows.iter().any(|b| b.same_window(m.0, m.1)) { k.moved.push(m.clone()); } }
@@ -333,6 +342,8 @@ impl<F: Fn(Out)> Engine<F> {
     /// The frame comes back, at its ordinary size. `to`: under the mouse instead, held at that spot, all in one step.
     fn take_out(&mut self, id: Id, to: Option<(Rect, (i32, i32))>) {
         let Some(h) = self.held.remove(&id) else { return };
+        if let Some(p) = &h.profile { self.kept.last.remove(p); }
+        zones_sys::log!("{} taken out by its title bar", h.exe);
         let before = h.before.clone().small();
         let _ = window::restore(&before.clone().at(to.map_or(before.rect, |t| t.0)));
         if let Some(profile) = h.profile.clone() { self.out_by_bar.insert(id, TakenOut { profile, before, zoomed: window::zoomed(id), looks: 0, moved: h.moved.clone(), snapped: zones_sys::win::snapped(id), snaps: 0 }); self.tell_away(); }
@@ -508,7 +519,8 @@ impl<F: Fn(Out)> Engine<F> {
                 if left.is_zero() && steady >= 1 && !splash && !w.minimized {
                     let pid = w.pid;
                     // Also in the zone it was in before Edgeless was restarted.
-                    let moved = self.kept.moved.iter().find(|m| (m.0, m.1) == (w.id, pid)).map(|m| m.2.clone());
+                    let moved = self.kept.moved.iter().find(|m| (m.0, m.1) == (w.id, pid)).map(|m| m.2.clone())
+                        .or_else(|| id.as_ref().filter(|p| self.config.zones.settings.reopen != zones_core::model::Reopen::Never && !self.held.values().any(|h| h.profile.as_ref() == Some(p))).and_then(|p| self.kept.last.get(p)).cloned());
                     self.apply(w.id, pid, &seen.exe, id.clone(), moved);
                 }
             } else if id.is_none() && game && self.config.settings.auto && self.config.settings.offer && !self.held.contains_key(&w.id) && !self.released.contains(&w.id) {
@@ -535,7 +547,7 @@ impl<F: Fn(Out)> Engine<F> {
         }
         self.focus(true);
         self.remember();
-        let s = Status { windows: list, screens: self.screens.clone(), hotkey_ok: win::HOTKEY_OK.load(std::sync::atomic::Ordering::SeqCst), front: self.front };
+        let s = Status { windows: list, screens: self.screens.clone(), hotkey_ok: win::HOTKEY_OK.load(std::sync::atomic::Ordering::SeqCst), front: self.front, looked: true };
         let mut cur = self.shared.status.lock().unwrap();
         if *cur != s {
             *cur = s;
@@ -581,6 +593,8 @@ impl<F: Fn(Out)> Engine<F> {
         let again: Vec<Id> = self.info.iter().filter(|(_, i)| self.matcher.find(&i.seen).is_some_and(|m| on.contains(m))).map(|(k, _)| k.0).collect();
         for a in again { self.released.remove(&a); }
 
+        // Another area was chosen while it was closed.
+        self.kept.last.retain(|p, _| self.config.profile(p).is_some_and(|n| old.profile(p).is_none_or(|o| o.size == n.size)));
         for id in self.held.keys().copied().collect::<Vec<_>>() {
             let Some(profile) = self.held[&id].profile.clone() else { continue };
             let still = self.config.profile(&profile).is_some_and(|p| (p.enabled || old.profile(&profile).is_some_and(|o| !o.enabled)) && self.info.iter().find(|(k, _)| k.0 == id).is_none_or(|(_, i)| fits(&p.matching, &i.seen) || old.profile(&profile).is_some_and(|o| o.matching == p.matching)));
@@ -627,12 +641,12 @@ impl<F: Fn(Out)> Engine<F> {
                 self.released.extend(open);
             }
             Msg::Apply(id) => { self.by_hand(id); }
-            Msg::Restore(id) => { self.restore(id); self.released.insert(id); }
+            Msg::Restore(id) => { self.forget(id); self.restore(id); self.released.insert(id); }
             Msg::ApplyProfile(p) => for id in self.windows_of(&p) { self.by_hand(id); },
-            Msg::RestoreProfile(p) => for id in self.windows_of(&p) { self.restore(id); self.released.insert(id); },
+            Msg::RestoreProfile(p) => for id in self.windows_of(&p) { self.forget(id); self.restore(id); self.released.insert(id); },
             Msg::Toggle => {
                 let id = window::front();
-                if self.held.contains_key(&id) { self.restore(id); self.released.insert(id); }
+                if self.held.contains_key(&id) { self.forget(id); self.restore(id); self.released.insert(id); }
                 else {
                     if !self.info.keys().any(|k| k.0 == id) { self.look(); }
                     let say = match self.by_hand(id) {
@@ -684,31 +698,42 @@ pub fn start_every(shared: Arc<Shared>, every: Duration, out: impl Fn(Out) + Sen
         service::on_bar(move |a| { let _ = b.send(Msg::Bar(a)); });
         win::listen(move || { let _ = t.send(Msg::Toggle); });
         sound::ready();
-        let kept: Kept = std::fs::read_to_string(shared.dir.join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        // Left over from a crash.
-        window::taskbar_rescue();
-        for e in &kept.muted { sound::mute(e, false); }
-        let config = shared.config.lock().unwrap().clone();
-        win::set_hotkey(&config.settings.hotkey);
-        let mut e = Engine {
-            matcher: Matcher::new(&config), config, shared, out, known: Known { dirs: vec![], windows: win::windows_games() }, screens: window::screens(), spots: spots(false), info: HashMap::new(), held: HashMap::new(), released: HashSet::new(), out_by_bar: HashMap::new(), pulled: None, trial: None,
-            offered: HashSet::new(), front: 0, muted: kept.muted.iter().cloned().collect(), kept, written: String::new(), tick: every, pointing: false, sliding: window::taskbar_slides(),
-        };
         // Looking through the stores' records can take a moment.
+        let k = k.clone();
         std::thread::spawn(move || loop {
             if k.send(Msg::Known(find_known())).is_err() { return; }
             std::thread::sleep(Duration::from_secs(600));
         });
-        let mut last: Option<Instant> = None;
-        loop {
-            e.after_bar();
-            e.judge();
-            if last.is_none_or(|l| l.elapsed() >= e.tick) { e.look(); last = Some(Instant::now()); } else { e.focus(false); }
-            match rx.recv_timeout(Duration::from_millis(if e.pulled.is_some() { 25 } else { 200 }).min(e.tick)) {
-                Ok(m) => { if !e.handle(m) { return; } last = None; }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => { e.end(); return; }
-            }
+        // Something unforeseen in here would stop everything about profiles without a word. It starts over instead, and
+        // windows that are borderless already are known from the file.
+        for n in 1..=5 {
+            let whole = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let kept: Kept = std::fs::read_to_string(shared.dir.join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+                // Left over from a crash.
+                window::taskbar_rescue();
+                for e in &kept.muted { sound::mute(e, false); }
+                let config = shared.config.lock().unwrap().clone();
+                win::set_hotkey(&config.settings.hotkey);
+                let mut e = Engine {
+                    matcher: Matcher::new(&config), config, shared: shared.clone(), out: &out, known: Known { dirs: vec![], windows: win::windows_games() }, screens: window::screens(), spots: spots(false), info: HashMap::new(), held: HashMap::new(), released: HashSet::new(), out_by_bar: HashMap::new(), pulled: None, trial: None,
+                    offered: HashSet::new(), front: 0, muted: kept.muted.iter().cloned().collect(), kept, written: String::new(), tick: every, pointing: false, sliding: window::taskbar_slides(),
+                };
+                let mut last: Option<Instant> = None;
+                loop {
+                    e.after_bar();
+                    e.judge();
+                    if last.is_none_or(|l| l.elapsed() >= e.tick) { e.look(); last = Some(Instant::now()); } else { e.focus(false); }
+                    match rx.recv_timeout(Duration::from_millis(if e.pulled.is_some() { 25 } else { 200 }).min(e.tick)) {
+                        Ok(m) => { if !e.handle(m) { return; } last = None; }
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => { e.end(); return; }
+                    }
+                }
+            }));
+            let Err(why) = whole else { return };
+            let why = why.downcast_ref::<String>().cloned().or_else(|| why.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            zones_sys::log!("the part for profiles stopped ({why}), start {n}");
+            std::thread::sleep(Duration::from_secs(1));
         }
     });
     tx

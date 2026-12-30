@@ -1,8 +1,8 @@
 //! Notices windows being maximized and puts them in their zone instead.
 use crate::{bar::{self, Ask, Spot}, log, service, win::{self, Corners, Id}};
-use std::{collections::{BTreeSet, HashMap, HashSet}, sync::{atomic::{AtomicIsize, Ordering}, Mutex}, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, sync::{atomic::{AtomicIsize, Ordering}, Mutex}, time::{Duration, Instant}};
 use windows::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
-use zones_core::{geometry::{at, pick, Pick}, model::{Again, Config, Follow, Mode, Triggers}, Rect};
+use zones_core::{geometry::{at, pick, Pick}, model::{Again, Config, Follow, Mode, Reopen, Triggers}, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cause { Button, DoubleClick, WinUp, DragToTop, Opened, App, Dropped }
@@ -88,11 +88,17 @@ pub struct Engine {
     aim: Option<(Set, Option<usize>)>,
     /// The zone button was pressed during a drag: where the window goes once Windows lets go of it.
     sent: Option<(Id, Set, usize)>,
+    /// The zone each program was in last, for when it's opened again. By its .exe name.
+    pub lasts: BTreeMap<String, Last>,
+    /// Windows that have been looked at for that, and since when the others are waiting.
+    met: HashMap<Id, Option<Instant>>,
 }
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Last { pub layout: String, pub zone: usize, pub at: Rect, /** The size it had before that. */ pub normal: Rect }
 
 impl Engine {
     pub fn new(config: Config) -> Engine {
-        let mut e = Engine { config, screens: win::screens(), held: HashMap::new(), last: None, refused: vec![], known: HashSet::new(), places: HashMap::new(), olds: HashMap::new(), since: HashMap::new(), calmed: HashSet::new(), drag: None, dragged: None, pulled: None, aim: None, sent: None };
+        let mut e = Engine { config, screens: win::screens(), held: HashMap::new(), last: None, refused: vec![], known: HashSet::new(), places: HashMap::new(), olds: HashMap::new(), since: HashMap::new(), calmed: HashSet::new(), drag: None, dragged: None, pulled: None, aim: None, sent: None, lasts: BTreeMap::new(), met: HashMap::new() };
         let old = Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now);
         for w in win::all() {
             e.since.insert(w, old);
@@ -136,7 +142,7 @@ impl Engine {
     fn calm(&mut self) { if self.config.settings.calm { if let Some(w) = self.last { self.front(w); } } else { for w in self.calmed.drain() { win::animate(w, true); } } }
     pub fn gone(&mut self, w: Id) {
         if win::exists(w) { return; }
-        self.held.remove(&w); self.known.remove(&w); self.places.remove(&w); self.since.remove(&w); self.calmed.remove(&w); self.olds.remove(&w);
+        self.held.remove(&w); self.known.remove(&w); self.places.remove(&w); self.since.remove(&w); self.calmed.remove(&w); self.olds.remove(&w); self.met.remove(&w);
         if self.last == Some(w) { self.last = None; }
     }
     pub fn dragged_now(&self) -> Option<Id> { self.drag.map(|d| d.0) }
@@ -217,6 +223,7 @@ impl Engine {
                 let _ = win::put(w, Rect::new(c.0 - (part * m.normal.w as f64) as i32, now.y, m.normal.w, m.normal.h), Default::default());
             }
             log!("{} dragged out of its zone", m.exe);
+            self.forget(&m.exe);
         }
         self.changed(w, 0);
     }
@@ -266,6 +273,52 @@ impl Engine {
     }
 
     /// The zone an app was given in this layout.
+    /// What to remember about the windows in zones. True if that changed.
+    pub fn note(&mut self) -> bool {
+        let mut new = false;
+        for m in self.held.values() {
+            let l = Last { layout: m.layout.clone(), zone: m.zone, at: m.goal, normal: m.normal };
+            if !m.exe.is_empty() && self.lasts.get(&m.exe) != Some(&l) { self.lasts.insert(m.exe.clone(), l); new = true; }
+        }
+        new
+    }
+    /// Taken out of its zone, so it opens the way it likes again.
+    fn forget(&mut self, exe: &str) { if !self.held.values().any(|m| m.exe == exe) { self.lasts.remove(exe); } }
+    /// The zone an app goes back to when it's opened.
+    fn last_zone(&self, exe: &str) -> Option<(Set, usize)> {
+        let wanted = match self.config.settings.reopen { Reopen::Never => false, Reopen::All => true, Reopen::Listed => self.config.app(exe).is_some() };
+        // With two windows, only the first one.
+        if !wanted || self.held.values().any(|m| m.exe == exe) { return None; }
+        let l = self.lasts.get(exe)?;
+        let set = self.set_at(l.at.center())?;
+        let zone = if set.layout == l.layout && l.zone < set.zones.len() { l.zone } else { self.home(exe, &set).or_else(|| pick(&set.zones, &l.at, win::cursor(), Default::default(), self.config.settings.tie))? };
+        Some((set, zone))
+    }
+    /// Windows that were opened since the last look: the ones that were in a zone go back there.
+    pub fn arrive(&mut self) {
+        if self.lasts.is_empty() || self.config.settings.reopen == Reopen::Never { return; }
+        for w in win::all() {
+            if self.met.get(&w).is_some_and(|m| m.is_none()) { continue; }
+            if Self::ours(w) || self.held.contains_key(&w) { self.met.insert(w, None); continue; }
+            // A window can be there long before it's shown, so waiting only begins then.
+            if win::iconic(w) || win::unfit(w).is_some() { continue; }
+            let exe = win::exe(win::owner(w));
+            if SPOKEN_FOR.lock().unwrap().contains(&exe) || self.mode(w, &exe) == Mode::Alone || self.last_zone(&exe).is_none() { self.met.insert(w, None); continue; }
+            // Many put themselves in their own old place first.
+            let since = *self.met.entry(w).or_insert_with(|| Some(Instant::now()));
+            if since.is_some_and(|t| t.elapsed() < Duration::from_millis(350)) || self.drag.is_some_and(|d| d.0 == w) { continue; }
+            self.met.insert(w, None);
+            let Some((set, zone)) = self.last_zone(&exe) else { continue };
+            let normal = if win::zoomed(w) { win::normal(w) } else { win::place(w) }.unwrap_or_default();
+            // Still sitting there, because Edgeless is what was started again: that isn't its own size.
+            let normal = self.lasts.get(&exe).filter(|l| normal.near(&l.at, 16)).map_or(normal, |l| l.normal);
+            let mode = self.mode(w, &exe);
+            log!("{exe} opened, back to zone {} {:?}", zone + 1, set.zones[zone]);
+            if win::zoomed(w) { self.known.insert(w); }
+            self.enter(w, Held { normal, zone, goal: set.zones[zone], layout: set.layout, ..Held::new(exe) }, mode, 0);
+        }
+        self.met.retain(|w, _| win::exists(*w));
+    }
     fn home(&self, exe: &str, set: &Set) -> Option<usize> { self.config.app(exe).and_then(|a| a.homes.get(&set.layout)).copied().filter(|z| *z < set.zones.len()) }
 
     fn take(&mut self, w: Id, exe: String, mode: Mode, cause: Cause, late: u32) {
@@ -275,9 +328,10 @@ impl Engine {
         let old = self.olds.remove(&w).filter(|(_, sat)| was.near(sat, 4)).map(|(n, _)| n);
         let c = win::cursor();
         let by_mouse = cause == Cause::DragToTop;
-        let Some(set) = self.set_at(if by_mouse { c } else { was.center() }) else { return };
+        let Some(mut set) = self.set_at(if by_mouse { c } else { was.center() }) else { return };
         let s = &self.config.settings;
-        let zone = if by_mouse { at(&set.zones, c, s.tie).or_else(|| pick(&set.zones, &Rect::new(c.0, c.1, 1, 1), c, s.pick, s.tie)) } else { self.home(&exe, &set).or_else(|| pick(&set.zones, &was, c, s.pick, s.tie)) };
+        let last = if cause == Cause::Opened { self.last_zone(&exe) } else { None };
+        let zone = if let Some((there, z)) = last { set = there; Some(z) } else if by_mouse { at(&set.zones, c, s.tie).or_else(|| pick(&set.zones, &Rect::new(c.0, c.1, 1, 1), c, s.pick, s.tie)) } else { self.home(&exe, &set).or_else(|| pick(&set.zones, &was, c, s.pick, s.tie)) };
         let Some(zone) = zone else { return };
         if by_mouse { was = normal; }
         let m = Held { normal: old.unwrap_or(was), zone, goal: set.zones[zone], layout: set.layout, ..Held::new(exe) };
@@ -376,6 +430,7 @@ impl Engine {
             self.known.remove(&w);
             self.dress(w, &m);
             self.places.insert(w, now);
+            self.forget(&m.exe);
             return;
         }
         let mut m = self.held.remove(&w).unwrap();
@@ -399,8 +454,10 @@ impl Engine {
                 self.dress(w, &m);
                 let _ = win::settle_at(w, m.normal);
                 if let Some(r) = win::place(w) { self.places.insert(w, r); }
+                self.forget(&m.exe);
             }
             Again::Fill => {
+                self.forget(&m.exe);
                 log!("{} fills the whole screen", m.exe);
                 self.dress(w, &m);
                 self.known.insert(w);
@@ -500,6 +557,7 @@ impl Engine {
         let at = win::place(w)?;
         self.places.insert(w, at);
         log!("{} pulled out of its zone", m.exe);
+        self.forget(&m.exe);
         self.pulled = Some((w, Held { bare: None, ..m }, at));
         Some(grip)
     }
@@ -546,6 +604,7 @@ impl Engine {
         let _ = win::settle_at(w, m.normal);
         if let Some(r) = win::place(w) { self.places.insert(w, r); }
         log!("{} let go, now {:?}", m.exe, win::place(w));
+        self.forget(&m.exe);
     }
     /// The windows without their frame, for putting it back after a crash.
     pub fn bare(&self) -> String { let mut l: Vec<_> = self.held.iter().filter_map(|(w, m)| m.bare.map(|(s, x)| format!("{w} {} {s} {x}\r\n", win::pid(*w)))).collect(); l.sort(); l.concat() }
@@ -564,8 +623,12 @@ impl Engine {
     pub fn release_all(&mut self) { for w in self.held.keys().copied().collect::<Vec<_>>() { self.release(w); } }
     /// Windows without a frame always get it back. The rest only if that's what the user wants.
     pub fn quit(&mut self) {
+        // Not the user's doing: they go back to their zones next time.
+        let lasts = self.lasts.clone();
+        self.met.clear();
         for (w, m) in self.held.clone() { if self.config.settings.undo_on_quit || m.bare.is_some() { self.release(w); } else { win::corners(w, Corners::Usual); } }
         for w in self.calmed.drain() { win::animate(w, true); }
         self.held.clear();
+        self.lasts = lasts;
     }
 }

@@ -46,7 +46,9 @@ function App({ first }: { first: Snapshot }) {
   const waiting = useRef<{ profile: string } | { area: string } | 'new' | null>(null);
   const [naming, setNaming] = useState<{ area: SavedArea; fresh: boolean; profile?: string } | null>(null);
   useEffect(() => {
-    api.onStatus(setStatus); api.onZones(setZones); api.onConfig((c) => { if (!saving.current) setConfig((latest.current = c)); }); api.onGoto(setView); api.onSay(say);
+    // What was told between the first look and listening would be lost, so it's asked for once more.
+    Promise.all([api.onStatus(setStatus), api.onZones(setZones)]).then(() => api.snapshot()).then((s) => { setStatus(s.status); setZones(s.zones); }).catch(() => {});
+    api.onConfig((c) => { if (!saving.current) setConfig((latest.current = c)); }); api.onGoto(setView); api.onSay(say);
     api.onPicked((rect) => {
       const w = waiting.current, now = latest.current;
       waiting.current = null;
@@ -134,7 +136,7 @@ function App({ first }: { first: Snapshot }) {
         {([['', 'Profiles', 'cards'], ['windows', 'Open windows', 'windows'], ['zones', 'Zones', 'zones'], ['settings', 'Settings', 'sliders']] as const).map(([id, name, icon]) => <button key={name} aria-label={name} title={name} aria-current={(id ? view === id : !!profile) ? 'page' : undefined} onClick={() => (id ? setView(id) : config.profiles[0] ? !profile && setView(config.profiles[0].id) : setAdding(true))}><Icon name={icon} /></button>)}
       </nav>
 
-      {view === 'zones' ? <ZonesPage config={config} status={zones} open={status.windows} roam={(id, inZones) => store({ ...latest.current, profiles: latest.current.profiles.map((p) => (p.id === id ? { ...p, inZones } : p)) })} openProfile={(id) => { setTab('size'); setView(id); }} keep={(z) => { store(follow(latest.current, z, zones)); }} take={take} say={(text, undo) => setToast({ text, undo })} bar={<><span class="grow" />{controls}</>} notices={updates} /> : <>
+      {view === 'zones' ? <ZonesPage config={config} status={zones} open={status.windows} roam={(id, x) => store({ ...latest.current, profiles: latest.current.profiles.map((p) => (p.id === id ? { ...p, ...x } : p)) })} openProfile={(id) => { setTab('size'); setView(id); }} keep={(z) => { store(follow(latest.current, z, zones)); }} take={take} say={(text, undo) => setToast({ text, undo })} bar={<><span class="grow" />{controls}</>} notices={updates} /> : <>
       <nav class="side" aria-label="Profiles">
         <div class="heading"><h2>Profiles</h2><button class="add" aria-label="New profile" title="New profile" onClick={() => setAdding(true)}><Icon name="plus" /></button></div>
         <label class="search"><Icon name="search" /><input value={seek} placeholder="Find" aria-label="Find a profile" spellcheck={false} onInput={(e) => setSeek(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Escape') setSeek(''); else if (e.key === 'Enter' && want && list[0]) { setView(list[0].id); setSeek(''); } }} />{seek && <button aria-label="Clear" onClick={() => setSeek('')}><Icon name="x" /></button>}</label>
@@ -172,7 +174,7 @@ function App({ first }: { first: Snapshot }) {
                   {w.on ? <span class="tag on">Borderless</span> : w.game && <span class="tag">Game</span>}
                   {p ? <button class="plain" onClick={() => setView(p.id)}>Open profile</button> : <button class="plain" onClick={() => make({ window: w.id })}>Make a profile</button>}
                   {w.on ? <button class="plain" onClick={() => api.act('restore', { window: w.id })}>Put it back</button> : <button class="main" onClick={() => api.act('apply', { window: w.id })}>Go borderless</button>}</li>); })}
-              {!status.windows.length && <li class="wait">Nothing is open that could be made borderless.</li>}
+              {!status.windows.length && <li class="wait">{status.looked ? 'Nothing is open that could be made borderless.' : 'Looking for open apps…'}</li>}
             </ul>
           </>}
         </div>
@@ -209,7 +211,7 @@ function App({ first }: { first: Snapshot }) {
       </>}
 
       {painting && profile && <ArtPicker p={profile} pics={pics} close={() => setPainting(false)} say={say} />}
-      {adding && <Adder windows={status.windows} iconOf={iconOf} make={make} close={() => setAdding(false)} known={config.profiles} />}
+      {adding && <Adder looked={status.looked} windows={status.windows} iconOf={iconOf} make={make} close={() => setAdding(false)} known={config.profiles} />}
       {matching && profile && <Matching p={profile} windows={status.windows} iconOf={iconOf} set={(m) => edit({ matching: m })} close={() => setMatching(false)} />}
       {naming && <NameArea area={naming.area} fresh={naming.fresh} done={named} close={() => setNaming(null)} />}
       {toast && <div class="toast" role="status"><span>{toast.text}</span>{toast.undo && <button onClick={() => { toast.undo!(); setToast(null); }}>Undo</button>}</div>}
@@ -270,14 +272,14 @@ function NameArea({ area, fresh, done, close }: { area: SavedArea; fresh: boolea
   );
 }
 
-function Adder({ windows, iconOf, make, close, known }: { windows: Open[]; iconOf: (w: Open) => Program; make: (f: { window?: number; program?: Program }) => void; close: () => void; known: Profile[] }) {
+function Adder({ windows, looked, iconOf, make, close, known }: { looked: boolean; windows: Open[]; iconOf: (w: Open) => Program; make: (f: { window?: number; program?: Program }) => void; close: () => void; known: Profile[] }) {
   const list = windows.filter((w, i, all) => all.findIndex((x) => x.exe === w.exe) === i).sort((a, b) => Number(b.game) - Number(a.game));
   return (
     <Modal title="Which app is it for?" close={close}>
       <p>These are open right now. If yours isn’t here, start it first or find its .exe file.</p>
       <ul class="picker">
         {list.map((w) => { const p = known.find((x) => x.id === w.profile); return <li key={w.id}><button onClick={() => make({ window: w.id })}><AppIcon app={iconOf(w)} name={w.title} /><span class="grow"><b>{w.title}</b><small>{p ? `Has a profile: ${p.name}` : w.exe}</small></span>{w.game && <span class="tag">Game</span>}</button></li>; })}
-        {!list.length && <li class="wait">Nothing is open right now.</li>}
+        {!list.length && <li class="wait">{looked ? 'Nothing is open right now.' : 'Looking for open apps…'}</li>}
       </ul>
       <div class="end"><button class="plain" onClick={async () => { const program = await api.browse(); if (program) make({ program }); }}><Icon name="folder" />Find an .exe file</button></div>
     </Modal>

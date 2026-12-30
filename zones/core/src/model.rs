@@ -77,8 +77,8 @@ pub enum Paint { #[default] App, Accent, Dark, Light, Custom }
 /// Used for every app that has no profile, and as the start for new ones.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Look { pub mode: Mode, pub paint: Paint, pub color: String }
-impl Default for Look { fn default() -> Self { Look { mode: Mode::Default, paint: Paint::App, color: "#10252f".into() } } }
+pub struct Look { pub mode: Mode, /** Borderless: does a slim title bar appear when the mouse is at the top edge? */ pub bar: bool, pub paint: Paint, pub color: String }
+impl Default for Look { fn default() -> Self { Look { mode: Mode::Default, bar: true, paint: Paint::App, color: "#10252f".into() } } }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -102,6 +102,10 @@ pub enum Again { #[default] Restore, Fill, Stay }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Follow { #[default] Home, Nearest, Nothing }
+/// Which apps open in the zone they were in when they were closed: the ones in the list, all of them, or none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reopen { #[default] Listed, All, Never }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -142,7 +146,7 @@ pub struct Settings {
     pub shift_drag: bool,
     /// Holding Shift while maximizing fills the whole screen.
     pub shift_full: bool,
-    pub pick: Pick, pub tie: Tie, pub again: Again, pub follow: Follow,
+    pub pick: Pick, pub tie: Tie, pub again: Again, pub follow: Follow, pub reopen: Reopen,
     /// Shows the zones for a moment after switching layouts.
     pub flash: bool,
     /// Writes the size in pixels on zones that are shown.
@@ -164,7 +168,7 @@ impl Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            triggers: Triggers::default(), zone_click: ZoneClick::default(), shift_drag: true, shift_full: true, pick: Pick::Center, tie: Tie::Closest, again: Again::Restore, follow: Follow::Home, flash: true, sizes: true, range: 10, delay: 150, base: Look::default(),
+            triggers: Triggers::default(), zone_click: ZoneClick::default(), shift_drag: true, shift_full: true, pick: Pick::Center, tie: Tie::Closest, again: Again::Restore, follow: Follow::Home, reopen: Reopen::Listed, flash: true, sizes: true, range: 10, delay: 150, base: Look::default(),
             square: false, square_bare: false, calm: true, keys: Keys::default(), swap: Swap::default(), undo_on_quit: false,
         }
     }
@@ -476,6 +480,9 @@ mod tests {
         c.settings.base.mode = Mode::Alone;
         c.apps.push(Profile { exe: "a.exe".into(), look: Look { mode: Mode::Borderless, ..Default::default() }, range: Some(40), ..Default::default() });
         assert_eq!((c.look("a.exe").mode, c.look("b.exe").mode, c.range("a.exe"), c.range("b.exe")), (Mode::Borderless, Mode::Alone, 40, 10));
+        // Settings from before that was a choice.
+        assert!(serde_json::from_str::<Profile>(r#"{"exe":"a.exe","mode":"borderless"}"#).unwrap().look.bar);
+        assert!(!serde_json::from_str::<Profile>(r#"{"exe":"a.exe","mode":"borderless","bar":false}"#).unwrap().look.bar);
     }
     #[test]
     fn names_and_ids_stay_apart() {

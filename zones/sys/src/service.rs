@@ -41,6 +41,8 @@ pub struct Status {
     /// The ready-made layouts for these screens, as they were made.
     pub ready: Vec<Layout>,
     pub windows: Vec<Open>,
+    /// False until the open windows have been looked at.
+    pub looked: bool,
     /// The program used last.
     pub last: Option<win::Program>,
     /// Programs that run as administrator, so they can't be moved.
@@ -81,6 +83,7 @@ struct App {
     relay: Option<Instant>,
     /// What's in the file with windows to put right after a crash.
     bare: String,
+    lasts: std::collections::BTreeMap<String, engine::Last>,
     keys: Option<zones_core::model::Keys>,
     taken: Vec<u8>,
     looked: Option<Instant>,
@@ -306,6 +309,10 @@ impl App {
     }
     /// Remembers which windows have no frame, for after a crash.
     fn keep(&mut self) {
+        if self.e.note() || self.e.lasts != self.lasts {
+            self.lasts = self.e.lasts.clone();
+            if let Ok(j) = serde_json::to_string(&self.lasts) { let _ = std::fs::write(self.shared.dir.join("zones-last.json"), j); }
+        }
         let now = self.e.bare();
         if now == self.bare { return; }
         let p = self.shared.dir.join("zones-undo.txt");
@@ -337,7 +344,7 @@ impl App {
         });
         let mut ready: Vec<Layout> = vec![];
         for q in &self.e.screens { for l in starters(q.full.w, q.full.h) { if !ready.iter().any(|x| x.id == l.id) { ready.push(l); } } }
-        let s = Status { screens: self.e.screens.clone(), desk: self.e.desk(), ready, windows, last, refused: self.e.refused.clone(), keys_taken: self.taken.clone(), swap_taken: self.swap_taken, fancy_zones: self.fancy.0, zones_app: watched && old_app().is_some() };
+        let s = Status { screens: self.e.screens.clone(), desk: self.e.desk(), ready, windows, looked: watched, last, refused: self.e.refused.clone(), keys_taken: self.taken.clone(), swap_taken: self.swap_taken, fancy_zones: self.fancy.0, zones_app: watched && old_app().is_some() };
         let new = { let mut now = self.shared.status.lock().unwrap(); let new = *now != s; *now = s; new };
         if new { (self.out)(Out::Status); }
     }
@@ -584,7 +591,7 @@ impl App {
         }
     }
     fn slow(&mut self) {
-        if self.e.config.on { self.e.sweep(); self.e.check(); self.keep(); }
+        if self.e.config.on { self.e.sweep(); self.e.arrive(); self.e.check(); self.keep(); }
         if self.relay.is_some_and(|t| t <= Instant::now()) {
             self.relay = None;
             log!("the screens or the taskbar changed");
@@ -627,9 +634,11 @@ unsafe fn run(shared: Arc<Shared>, rx: Receiver<Msg>, out: Box<dyn Fn(Out) + Sen
     swap::create();
     let Ok(h) = CreateWindowExW(Default::default(), CLASS, w!(""), Default::default(), 0, 0, 0, 0, None, None, Some(inst.into()), None) else { return };
     HIDDEN.store(h.0 as isize, Ordering::SeqCst);
-    let e = Engine::new(shared.config.lock().unwrap().clone());
+    let mut e = Engine::new(shared.config.lock().unwrap().clone());
     e.rescue(&std::fs::read_to_string(shared.dir.join("zones-undo.txt")).unwrap_or_default());
-    let mut a = App { e, shared, rx, out, relay: None, bare: String::new(), keys: None, taken: vec![], looked: None, fancy: (false, None), names: HashMap::new(), called: HashMap::new(), ears: vec![], grab: None, press: None, sent: None, start: None, quick: false, swap: None, combo: false, fronts: (0, Instant::now(), 0), swap_taken: false };
+    let lasts: std::collections::BTreeMap<String, engine::Last> = std::fs::read_to_string(shared.dir.join("zones-last.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    e.lasts = lasts.clone();
+    let mut a = App { e, shared, rx, out, relay: None, bare: String::new(), lasts, keys: None, taken: vec![], looked: None, fancy: (false, None), names: HashMap::new(), called: HashMap::new(), ears: vec![], grab: None, press: None, sent: None, start: None, quick: false, swap: None, combo: false, fronts: (0, Instant::now(), 0), swap_taken: false };
     let c = a.e.config.clone();
     a.set_keys(&c);
     a.meet();
