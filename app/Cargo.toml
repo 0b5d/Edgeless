@@ -1,6 +1,6 @@
 [package]
 name = "edgeless"
-version = "1.5.0"
+version = "1.10.0"
 edition = "2021"
 
 [build-dependencies]
@@ -9,6 +9,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 edgeless-core = { path = "../core" }
 edgeless-sys = { path = "../sys" }
+zones-core = { path = "../zones/core" }
+zones-sys = { path = "../zones/sys" }
 tauri = { version = "2", features = ["tray-icon", "image-png", "custom-protocol"] }
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }

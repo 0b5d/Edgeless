@@ -837,7 +837,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "edgeless"
-version = "1.5.0"
+version = "1.10.0"
 dependencies = [
  "base64 0.22.1",
  "edgeless-core",
@@ -849,20 +849,23 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "zones-core",
+ "zones-sys",
 ]
 
 [[package]]
 name = "edgeless-core"
-version = "1.5.0"
+version = "1.10.0"
 dependencies = [
  "regex-lite",
  "serde",
  "serde_json",
+ "zones-core",
 ]
 
 [[package]]
 name = "edgeless-sys"
-version = "1.5.0"
+version = "1.10.0"
 dependencies = [
  "base64 0.22.1",
  "edgeless-core",
@@ -871,6 +874,8 @@ dependencies = [
  "serde_json",
  "windows 0.61.3",
  "winreg 0.55.0",
+ "zones-core",
+ "zones-sys",
 ]
 
 [[package]]
@@ -4698,6 +4703,27 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zones-core"
+version = "1.10.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "zones-sys"
+version = "1.10.0"
+dependencies = [
+ "base64 0.22.1",
+ "png",
+ "serde",
+ "serde_json",
+ "windows 0.61.3",
+ "winreg 0.55.0",
+ "zones-core",
+]
 
 [[package]]
 name = "zvariant"

@@ -5,12 +5,15 @@ import { api, soon } from './api';
 import { ArtPicker, Pic, useArt } from './art';
 import { useColors } from './colors';
 import { Editor, type Tab } from './Editor';
-import { areaName, areaOf, type By, type Config, dims, type Match, type Open, type Profile, type Program, type Rect, type SavedArea, type Screen, settle, sizeLine, shown, type Snapshot, type Status, usedBy } from './model';
+import { areaName, areaOf, type By, type Config, dims, type Match, type Open, type Profile, type Program, type Rect, type SavedArea, type Screen, settle, sizeLine, shown, follow, type Snapshot, type Status, usedBy } from './model';
 import { OfferCard } from './Offer';
 import { Overlay } from './Overlay';
 import { AppIcon, Choice, Icon, Menu, Modal, Rule, Toggle } from './parts';
 import { SettingsPage } from './Settings';
+import { DrawPage } from './zones/Draw';
+import { ZonesPage } from './zones/Page';
 import './style.css';
+import './zones/zones.css';
 
 const Logo = () => <svg viewBox="0 0 26 26" width="26" height="26" aria-hidden="true"><rect x="7.5" y="9" width="11" height="8" rx="1.6" fill="#E89A00" /><path d="M3.5 8V5.5a2 2 0 0 1 2-2H8M18 3.5h2.500a2 2 0 0 1 2 2V8M22.500 18v2.500a2 2 0 0 1-2 2H18M8 22.500H5.500a2 2 0 0 1-2-2V18" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" /></svg>;
 const BY: [By, string][] = [['exe', 'Program name'], ['title', 'Window title'], ['titlePattern', 'Title pattern (regex)'], ['pathPattern', 'Path pattern (regex)']];
@@ -28,6 +31,7 @@ function App({ first }: { first: Snapshot }) {
   const [config, setConfig] = useState(first.config);
   const [status, setStatus] = useState<Status>(first.status);
   const [view, setView] = useState<string>(first.goto ?? first.config.profiles.find((p) => first.status.windows.some((w) => w.on && w.profile === p.id))?.id ?? first.config.profiles[0]?.id ?? 'windows');
+  const [zones, setZones] = useState(first.zones);
   const [tab, setTab] = useState<Tab>('size');
   const [seek, setSeek] = useState('');
   const [painting, setPainting] = useState(false), [adding, setAdding] = useState(false), [matching, setMatching] = useState(false);
@@ -42,7 +46,7 @@ function App({ first }: { first: Snapshot }) {
   const waiting = useRef<{ profile: string } | { area: string } | 'new' | null>(null);
   const [naming, setNaming] = useState<{ area: SavedArea; fresh: boolean; profile?: string } | null>(null);
   useEffect(() => {
-    api.onStatus(setStatus); api.onConfig(setConfig); api.onGoto(setView); api.onSay(say);
+    api.onStatus(setStatus); api.onZones(setZones); api.onConfig((c) => { if (!saving.current) setConfig((latest.current = c)); }); api.onGoto(setView); api.onSay(say);
     api.onPicked((rect) => {
       const w = waiting.current, now = latest.current;
       waiting.current = null;
@@ -51,22 +55,35 @@ function App({ first }: { first: Snapshot }) {
       if ('area' in w) return void change(w.area, rect);
       store({ ...now, profiles: now.profiles.map((p) => (p.id === w.profile ? { ...p, size: { kind: 'area', rect } } : p)) });
     });
-    api.snapshot().then((s) => setStatus(s.status));
+    api.snapshot().then((s) => { setStatus(s.status); setZones(s.zones); });
     api.ready();
   }, []);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), toast.undo ? 7000 : Math.max(2600, toast.text.length * 55)); return () => clearTimeout(t); }, [toast]);
   useEffect(() => { document.querySelector('.prof.open')?.scrollIntoView({ block: 'nearest' }); }, [view]);
 
   /** Everything is kept straight away. */
-  const store = useCallback(async (next: Config) => {
+  const saving = useRef<Promise<boolean> | null>(null), dirty = useRef(false);
+  /** One save at a time, always of the newest, so pulling a slider doesn't queue up hundreds. */
+  const store = useCallback((next: Config): Promise<boolean> => {
     setConfig((latest.current = next));
-    try { const kept = await api.save(next); if (latest.current === next) setConfig((latest.current = kept)); return true; } catch (e) { say(`Couldn’t save: ${e}`); return false; }
+    dirty.current = true;
+    return (saving.current ??= (async () => {
+      let good = true;
+      while (dirty.current) {
+        dirty.current = false;
+        const sent = latest.current;
+        try { const kept = await api.save(sent); good = true; if (latest.current === sent) setConfig((latest.current = kept)); } catch (e) { say(`Couldn’t save: ${e}`); good = false; }
+        if (dirty.current) await new Promise((r) => setTimeout(r, 50));
+      }
+      saving.current = null;
+      return good;
+    })());
   }, []);
   /** Another whole setup, with a way back. */
   const take = (c: Config, text: string) => { const before = latest.current; setConfig(c); pics.reload(); setToast({ text, undo: () => { store(before); } }); };
 
   const profile = config.profiles.find((p) => p.id === view);
-  useEffect(() => { if (!profile && view !== 'settings' && view !== 'windows') setView(config.profiles[0]?.id ?? 'windows'); }, [profile, view]);
+  useEffect(() => { if (!profile && view !== 'settings' && view !== 'windows' && view !== 'zones') setView(config.profiles[0]?.id ?? 'windows'); }, [profile, view]);
   const edit = (c: Partial<Profile>) => profile && store({ ...latest.current, profiles: latest.current.profiles.map((p) => (p.id === profile.id ? { ...p, ...c } : p)) });
   const mine = (id: string) => status.windows.filter((w) => w.profile === id);
   const fresh = status.windows.filter((w) => w.game && !w.profile && !w.on && !config.settings.ignored.some((a) => a.exe === w.exe)).filter((w, i, all) => all.findIndex((x) => x.exe === w.exe) === i);
@@ -105,16 +122,19 @@ function App({ first }: { first: Snapshot }) {
   const want = seek.trim().toLowerCase();
   const list = config.profiles.filter((p) => !want || p.name.toLowerCase().includes(want) || p.matching.text.toLowerCase().includes(want));
   const wins = profile ? mine(profile.id) : [], win = wins.find((w) => w.on) ?? wins[0], isOn = wins.some((w) => w.on), trouble = wins.find((w) => w.trouble);
-  const line = (p: Profile) => { const w = mine(p.id); return w.some((x) => x.on) ? 'Borderless now' : !p.enabled ? 'Off' : w.some((x) => x.waiting) ? 'Waiting a moment' : w.some((x) => x.trouble) ? 'Needs a look' : w.some((x) => x.released) ? 'Open, not borderless' : sizeLine(p, status.screens, config.areas); };
+  const line = (p: Profile) => { const w = mine(p.id); return w.some((x) => x.on) ? 'Borderless now' : !p.enabled ? 'Off' : w.some((x) => x.waiting) ? 'Waiting a moment' : w.some((x) => x.trouble) ? 'Needs a look' : w.some((x) => x.released) ? 'Open, not borderless' : sizeLine(p, status.screens, config.areas, config.zones); };
   const state = !profile ? '' : isOn ? 'Borderless now' : win?.waiting ? 'Waiting a moment' : trouble ? 'Needs a look' : win ? (win.released ? 'Open, not borderless' : 'Open') : 'Not running';
 
+  const controls = <><button class="pin" aria-label="Keep on top" aria-pressed={config.settings.pinned} title={config.settings.pinned ? 'Stop keeping Edgeless on top' : 'Keep Edgeless on top, also of games'} onClick={() => store({ ...latest.current, settings: { ...latest.current.settings, pinned: !latest.current.settings.pinned } })}><Icon name="pin" /></button><button aria-label="Minimize" onClick={() => api.minimize()}><Icon name="min" /></button><button aria-label="Maximize" onClick={() => api.maximize()} onAuxClick={(e) => api.maximize(e.button)}><Icon name="max" /></button><button class="shut" aria-label="Close" onClick={() => api.close()}><Icon name="close" /></button></>;
+  const updates = <UpdateNotices version={first.version} seen={config.settings.seenVersion} sawIt={() => store({ ...latest.current, settings: { ...latest.current.settings, seenVersion: first.version } })} />;
   return (
     <div class="shell">
       <nav class="rail" aria-label="Pages">
         <span class="logo"><Logo /></span>
-        {([['', 'Profiles', 'cards'], ['windows', 'Open windows', 'windows'], ['settings', 'Settings', 'sliders']] as const).map(([id, name, icon]) => <button key={name} aria-label={name} title={name} aria-current={(id ? view === id : !!profile) ? 'page' : undefined} onClick={() => (id ? setView(id) : config.profiles[0] ? !profile && setView(config.profiles[0].id) : setAdding(true))}><Icon name={icon} /></button>)}
+        {([['', 'Profiles', 'cards'], ['windows', 'Open windows', 'windows'], ['zones', 'Zones', 'zones'], ['settings', 'Settings', 'sliders']] as const).map(([id, name, icon]) => <button key={name} aria-label={name} title={name} aria-current={(id ? view === id : !!profile) ? 'page' : undefined} onClick={() => (id ? setView(id) : config.profiles[0] ? !profile && setView(config.profiles[0].id) : setAdding(true))}><Icon name={icon} /></button>)}
       </nav>
 
+      {view === 'zones' ? <ZonesPage config={config} status={zones} open={status.windows} roam={(id, inZones) => store({ ...latest.current, profiles: latest.current.profiles.map((p) => (p.id === id ? { ...p, inZones } : p)) })} openProfile={(id) => { setTab('size'); setView(id); }} keep={(z) => { store(follow(latest.current, z, zones)); }} take={take} say={(text, undo) => setToast({ text, undo })} bar={<><span class="grow" />{controls}</>} notices={updates} /> : <>
       <nav class="side" aria-label="Profiles">
         <div class="heading"><h2>Profiles</h2><button class="add" aria-label="New profile" title="New profile" onClick={() => setAdding(true)}><Icon name="plus" /></button></div>
         <label class="search"><Icon name="search" /><input value={seek} placeholder="Find" aria-label="Find a profile" spellcheck={false} onInput={(e) => setSeek(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Escape') setSeek(''); else if (e.key === 'Enter' && want && list[0]) { setView(list[0].id); setSeek(''); } }} />{seek && <button aria-label="Clear" onClick={() => setSeek('')}><Icon name="x" /></button>}</label>
@@ -138,12 +158,12 @@ function App({ first }: { first: Snapshot }) {
       <main>
         {!profile && <header><h1>{view === 'settings' ? 'Settings' : 'Open windows'}</h1></header>}
         <div class={'scroll' + (profile ? ' first' : '')}>
-          <UpdateNotices version={first.version} seen={config.settings.seenVersion} sawIt={() => store({ ...latest.current, settings: { ...latest.current.settings, seenVersion: first.version } })} />
+          {updates}
           {!first.steam && !config.settings.hideSteamNote && <div class="ask" role="status"><div><b>Steam wasn’t found on this PC</b><p>Covers and game names can’t come from a Steam library. Edgeless still finds games by their folders and windows, and can look covers up online, so some may be missing or wrong.</p></div>
             <div class="btns"><button class="plain" onClick={() => store({ ...latest.current, settings: { ...latest.current.settings, hideSteamNote: true } })}>Don’t show again</button></div></div>}
           {profile ? <>
             {trouble && <Ask w={trouble} p={profile} admin={first.admin} advanced={() => setTab('advanced')} say={say} />}
-            <Editor key={profile.id} p={profile} edit={edit} areas={config.areas} profiles={config.profiles} save={(r) => nameArea(r, profile.id)} change={change} rename={(area) => setNaming({ area, fresh: false })} forget={forget} screens={status.screens} tab={tab} setTab={setTab} pick={pick} client={win?.rect} />
+            <Editor key={profile.id} p={profile} edit={edit} areas={config.areas} profiles={config.profiles} zoning={config.zones} zones={zones} openZones={() => setView('zones')} save={(r) => nameArea(r, profile.id)} change={change} rename={(area) => setNaming({ area, fresh: false })} forget={forget} screens={status.screens} tab={tab} setTab={setTab} pick={pick} client={win?.rect} away={win?.on && win.moved ? { size: win.moved, back: () => api.act('apply', { window: win.id }) } : null} />
           </> : view === 'settings' ? <SettingsPage config={config} status={status} change={store} first={first} say={say} take={take} pics={pics} areas={{ add: () => choose(null, '', 'new'), pick: (a) => choose(a.rect, a.name, { area: a.id }), rename: (area) => setNaming({ area, fresh: false }), forget }} /> : <>
             <p class="note">Everything that’s open right now. Make any of it borderless once, or make a profile so it happens every time.</p>
             <ul class="rows">
@@ -162,7 +182,7 @@ function App({ first }: { first: Snapshot }) {
         <div class="bar">
           {profile && <Menu label="More for this profile" items={[{ name: 'Change cover', run: () => setPainting(true) }, { name: 'Duplicate', run: () => copy(profile) }, { name: 'Export this profile', run: async () => { try { if (await api.exportFile(profile.id)) say(`${profile.name} is exported`); } catch (e) { say(`Couldn’t export: ${e}`); } } }, { name: 'Delete', run: () => remove(profile) }]} />}
           <span class="grow" />
-          <button class="pin" aria-label="Keep on top" aria-pressed={config.settings.pinned} title={config.settings.pinned ? 'Stop keeping Edgeless on top' : 'Keep Edgeless on top, also of games'} onClick={() => store({ ...latest.current, settings: { ...latest.current.settings, pinned: !latest.current.settings.pinned } })}><Icon name="pin" /></button><button aria-label="Minimize" onClick={() => api.minimize()}><Icon name="min" /></button><button aria-label="Maximize" onClick={() => api.maximize()}><Icon name="max" /></button><button class="shut" aria-label="Close" onClick={() => api.close()}><Icon name="close" /></button>
+          {controls}
         </div>
         {profile ? <>
           <div class="about">
@@ -176,7 +196,7 @@ function App({ first }: { first: Snapshot }) {
               <select class="value" aria-label="Mode" value={profile.mode} onChange={(e) => edit({ mode: e.currentTarget.value as Profile['mode'] })}><option value="modify">Modify</option><option value="clone">Clone</option></select></Rule>
           </div>
           <span class="push" />
-          <View p={settle(profile, config.areas)} screens={status.screens} win={win} />
+          <View p={settle(win?.on && win.moved ? { ...profile, size: win.moved } : profile, config.areas, config.zones, zones)} screens={status.screens} win={win} />
           <div class="keep">
             <p class="state" role="status">{isOn ? 'Changes show right away' : win ? 'Set it up, then press Go borderless' : profile.enabled && config.settings.auto ? 'Applies when it opens' : 'Changes are saved'}</p>
             <button class="plain" disabled={!isOn} onClick={() => api.act('restore', { profile: profile.id })}>Put it back</button>
@@ -186,6 +206,7 @@ function App({ first }: { first: Snapshot }) {
           {config.profiles.length ? <p>Pick a profile on the left to change it.</p> : <><h1>No profiles yet</h1><p>Start a game and Edgeless will ask about it, or make a profile now.</p><button class="main" onClick={() => setAdding(true)}><Icon name="plus" />New profile</button></>}
         </div>}
       </aside>
+      </>}
 
       {painting && profile && <ArtPicker p={profile} pics={pics} close={() => setPainting(false)} say={say} />}
       {adding && <Adder windows={status.windows} iconOf={iconOf} make={make} close={() => setAdding(false)} known={config.profiles} />}
@@ -310,6 +331,9 @@ if (api.label.startsWith('area-')) {
     const go = () => { document.documentElement.style.setProperty('--pick', c[1] ?? '#ffb938'); render(<Overlay area={a[0]} me={a[1]} />, root); };
     wait(40);
   });
+} else if (api.label === 'draw') {
+  document.documentElement.classList.add('clear');
+  Promise.all([api.snapshot(), api.drawStart()]).then(([s, d]) => { if (d) render(<DrawPage first={s.config} draw={d} status={s.zones} />, root); else api.drawDone(); });
 } else if (api.label === 'offer') {
   document.documentElement.classList.add('clear');
   api.offerStart().then((o) => { if (o) render(<OfferCard offer={o[0]} settings={o[1]} />, root); else api.offerAnswer('close'); });

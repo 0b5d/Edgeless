@@ -1,13 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod art;
+mod tray;
 mod update;
+mod zones;
 
 use edgeless_core::{detect::App as Program, model::*};
 use edgeless_sys::{engine::{self, Msg, Offer, Out, Shared, Status}, win, window};
 use std::{collections::VecDeque, path::PathBuf, sync::{mpsc::{channel, Sender}, Arc, Mutex}, time::Duration};
 use tauri::{
-    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
@@ -20,7 +20,7 @@ pub struct App {
     area: Mutex<Option<Area>>,
     /// The profile the window should open on.
     goto: Mutex<Option<String>>,
-    auto: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    pub zones: zones::Zones,
 }
 #[derive(serde::Serialize, Clone)]
 struct Area { rect: Option<Rect>, screens: Vec<Screen>, others: Vec<Rect>, name: String }
@@ -28,11 +28,11 @@ struct Area { rect: Option<Rect>, screens: Vec<Screen>, others: Vec<Rect>, name:
 impl App { fn send(&self, m: Msg) { let _ = self.tx.lock().unwrap().send(m); } }
 
 #[derive(serde::Serialize)]
-struct Snapshot { config: Config, status: Status, autostart: bool, admin: bool, steam: bool, version: &'static str, goto: Option<String> }
+struct Snapshot { config: Config, status: Status, zones: zones_sys::service::Status, autostart: bool, admin: bool, steam: bool, version: &'static str, goto: Option<String> }
 
 #[tauri::command]
 fn snapshot(app: State<App>) -> Snapshot {
-    Snapshot { config: app.shared.config.lock().unwrap().clone(), status: app.shared.status.lock().unwrap().clone(), autostart: win::autostart(), admin: win::is_admin(), steam: !win::steam_folders().is_empty(), version: env!("CARGO_PKG_VERSION"), goto: app.goto.lock().unwrap().take() }
+    Snapshot { config: app.shared.config.lock().unwrap().clone(), status: app.shared.status.lock().unwrap().clone(), zones: app.zones.shared.status.lock().unwrap().clone(), autostart: win::autostart(), admin: win::is_admin(), steam: !win::steam_folders().is_empty(), version: env!("CARGO_PKG_VERSION"), goto: app.goto.lock().unwrap().take() }
 }
 /// Every change to the settings goes through here.
 pub(crate) fn keep(app: &App, handle: &AppHandle, mut config: Config, always: bool) -> Result<Config, String> {
@@ -47,12 +47,18 @@ pub(crate) fn keep(app: &App, handle: &AppHandle, mut config: Config, always: bo
     };
     apply_pin(handle, config.settings.pinned);
     if theme { apply_theme(handle, &config.settings.theme); }
-    if let Some(a) = app.auto.lock().unwrap().as_ref() { let _ = a.set_checked(config.settings.auto); }
     app.send(Msg::Config);
+    app.zones.take(&config);
+    tray::refresh();
     Ok(config)
 }
 #[tauri::command]
-fn save(app: State<App>, handle: AppHandle, config: Config) -> Result<Config, String> { keep(&app, &handle, config, false) }
+fn save(app: State<App>, handle: AppHandle, window: WebviewWindow, config: Config) -> Result<Config, String> {
+    let c = keep(&app, &handle, config, false)?;
+    // Drawn on the screen itself: the main window has to hear about it.
+    if window.label() != "main" { let _ = handle.emit_to("main", "config", &c); }
+    Ok(c)
+}
 
 fn new_id() -> String { format!("p{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros())) }
 /// Makes a profile for a program, or finds the one it already has.
@@ -88,6 +94,9 @@ fn act(app: State<App>, what: String, window: Option<isize>, profile: Option<Str
         _ => {}
     }
 }
+/// Puts what's open of a profile in a zone.
+#[tauri::command]
+fn to_zone(app: State<App>, profile: String, layout: String, zone: usize, screen: String) { app.send(Msg::ToZone(profile, zones_sys::bar::Spot { layout, zone, screen, normal: None, asked: true })); }
 #[tauri::command]
 async fn icon(path: String) -> Option<String> { win::icon(&path, 64) }
 #[tauri::command]
@@ -153,7 +162,7 @@ fn close_area(handle: &AppHandle, rect: Option<Rect>) {
     if let Some(m) = handle.get_webview_window("main") { let _ = m.show(); let _ = m.set_focus(); }
     let _ = handle.emit("area-picked", rect);
 }
-fn id_of(w: &WebviewWindow) -> Option<isize> { w.hwnd().ok().map(|h| h.0 as isize) }
+pub(crate) fn id_of(w: &WebviewWindow) -> Option<isize> { w.hwnd().ok().map(|h| h.0 as isize) }
 
 // ---------------------------------------------------------------- the note about a new game
 
@@ -214,20 +223,21 @@ fn backups(app: State<App>) -> Vec<Earlier> {
     app.shared.backups().into_iter().filter_map(|b| app.shared.read_backup(&b).ok().map(|c| Earlier { profiles: c.profiles.len(), file: b })).collect()
 }
 #[tauri::command]
-fn restore(app: State<App>, handle: AppHandle, file: String) -> Result<Config, String> { let c = app.shared.read_backup(&file)?; keep(&app, &handle, c, true) }
+fn restore(app: State<App>, handle: AppHandle, file: String) -> Result<Config, String> { let c = app.shared.read_backup(&file)?.keep_zones(&app.shared.config.lock().unwrap()); keep(&app, &handle, c, true) }
 /// Everything, or one profile.
 #[tauri::command]
 async fn export_file(app: State<'_, App>, profile: Option<String>) -> Result<bool, String> {
     let c = app.shared.config.lock().unwrap().clone();
     // A file with one profile has to work without the saved areas of this PC.
-    let one = profile.and_then(|p| c.profile(&p).map(|p| c.settle(p)));
+    let one = profile.and_then(|p| c.profile(&p).map(|p| c.settle(p, &app.zones.spots())));
     let name = match &one { Some(p) => format!("{} (Edgeless profile).json", p.name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "")), None => format!("Edgeless backup {}.json", &win::stamp()[..10]) };
     let Some(path) = rfd::FileDialog::new().set_file_name(name).add_filter("Edgeless file", &["json"]).save_file() else { return Ok(false) };
     let settings = one.is_none().then(|| c.settings.clone());
+    let zones = one.is_none().then(|| c.zones.clone());
     let areas = if one.is_none() { c.areas } else { vec![] };
     let profiles = one.map_or(c.profiles, |p| vec![p]);
     let covers = profiles.iter().filter_map(|p| Some((p.id.clone(), art::kept(&app, &p.id)?))).collect();
-    let text = serde_json::to_string_pretty(&Backup { edgeless: 1, profiles, areas, settings, covers }).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&Backup { edgeless: 1, profiles, areas, settings, zones, covers }).map_err(|e| e.to_string())?;
     std::fs::write(path, text).map(|_| true).map_err(|e| e.to_string())
 }
 #[derive(serde::Serialize)]
@@ -254,18 +264,20 @@ fn restart_admin(handle: AppHandle) -> bool { let ok = win::start_as_admin("--ta
 /// The close button: to the tray, or all the way out, whichever the user chose.
 fn close_main(app: &AppHandle) {
     let stay = app.state::<App>().shared.config.lock().unwrap().settings.close_to_tray;
+    if stay { zones::watched(None); }
     if !stay { quit_now(app); } else if let Some(w) = app.get_webview_window("main") { let _ = w.destroy(); }
 }
 #[tauri::command]
 fn close_window(handle: AppHandle) { close_main(&handle); }
 
 /// Disappears at once, then finishes in the background.
-fn quit_now(app: &AppHandle) {
+pub(crate) fn quit_now(app: &AppHandle) {
     let (tx, rx) = channel();
     let (gone, cleared) = channel::<()>();
     app.state::<App>().send(Msg::Quit(tx));
+    let done = app.state::<App>().zones.quit();
     // Leaves even when a window of ours is stuck and can't be hidden.
-    std::thread::spawn(move || { let _ = rx.recv_timeout(Duration::from_secs(4)); let _ = cleared.recv_timeout(Duration::from_secs(1)); win::end(); });
+    std::thread::spawn(move || { let _ = rx.recv_timeout(Duration::from_secs(4)); let _ = done.recv_timeout(Duration::from_secs(2)); let _ = cleared.recv_timeout(Duration::from_secs(1)); win::end(); });
     let app = app.clone();
     let clear = move || {
         for w in app.webview_windows().values() { let _ = w.hide(); }
@@ -285,8 +297,8 @@ fn apply_theme(app: &AppHandle, t: &str) { if let Some(w) = app.get_webview_wind
 
 /// The window is created when needed and thrown away when closed, so only the small background
 /// part stays in memory while you play.
-fn show(app: &AppHandle) {
-    if app.state::<App>().area.lock().unwrap().is_some() { return; }
+pub(crate) fn show(app: &AppHandle) {
+    if app.state::<App>().area.lock().unwrap().is_some() || app.state::<App>().zones.drawing() { return; }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -296,7 +308,7 @@ fn show(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let theme = app.state::<App>().shared.config.lock().unwrap().settings.theme.clone();
-        let (mut w, mut h) = (1320.0, 800.0);
+        let (mut w, mut h) = (1716.0, 1040.0);
         if let Some(m) = app.primary_monitor().ok().flatten() {
             let s = m.size().to_logical::<f64>(m.scale_factor());
             (w, h) = (f64::min(w, s.width - 40.0), f64::min(h, s.height - 90.0));
@@ -311,6 +323,7 @@ fn ready(app: State<App>, handle: AppHandle, window: WebviewWindow) {
     let _ = window.set_focus();
     let on = app.shared.config.lock().unwrap().settings.pinned;
     apply_pin(&handle, on);
+    zones::watched(id_of(&window));
 }
 
 /// If the settings file is damaged, falls back to the newest good backup.
@@ -343,17 +356,20 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .invoke_handler(tauri::generate_handler![
             snapshot, save, make_profile, act, icon, browse, try_match, pick_area, area_start, area_show, area_move, area_done, offer_start, offer_show, offer_answer, backups, restore, export_file, import_file,
-            set_autostart, accent, restart_admin, close_window, ready, update::update_check, update::update_install, update::update_pending, update::update_dismiss, art::art, art::art_find, art::art_put, art::art_search, art::art_fetch, art::art_file, art::art_settings, art::art_key_page
+            set_autostart, accent, restart_admin, close_window, ready, to_zone, zones::zone_act, zones::maximize, zones::program, zones::fancy_read, zones::fancy_file, zones::fancy_bring, zones::draw_open, zones::draw_start, zones::draw_show, zones::draw_done, update::update_check, update::update_install, update::update_pending, update::update_dismiss, art::art, art::art_find, art::art_put, art::art_search, art::art_fetch, art::art_file, art::art_settings, art::art_key_page
         ])
         .setup(move |app| {
             art::lock_old_key(&dir);
             let mut config = config.clone();
             // A new installation has nothing to catch up on.
             if first { config.settings.seen_version = env!("CARGO_PKG_VERSION").into(); }
-            let auto = CheckMenuItem::with_id(app, "auto", "Apply profiles automatically", true, config.settings.auto, None::<&str>)?;
+            // Someone who used the separate Zones app before finds everything from there here.
+            if config.zones.layouts.is_empty() { if let Some(z) = zones::from_old_app() { config.zones = z; } }
+            zones_sys::engine::spoken_for(config.spoken_for());
             let shared = Arc::new(Shared { config: Mutex::new(config), status: Mutex::new(Status::default()), dir });
             let _ = shared.save(&shared.config.lock().unwrap());
 
+            let zones = zones::Zones::start(app.handle(), &shared);
             let handle = app.handle().clone();
             let (tray_status, s2) = (handle.clone(), shared.clone());
             let (wait_tx, wait) = channel::<()>();
@@ -370,30 +386,13 @@ fn main() {
                     Out::Say(t) => { show(&tray_status); let _ = tray_status.emit("say", t); }
                 }
             });
-            app.manage(App { shared, tx: Mutex::new(tx), offers: Mutex::default(), area: Mutex::new(None), goto: Mutex::new(None), auto: Mutex::new(Some(auto.clone())) });
+            app.manage(App { shared, tx: Mutex::new(tx), offers: Mutex::default(), area: Mutex::new(None), goto: Mutex::new(None), zones });
             drop(wait_tx);
             let asked = app.handle().clone();
             win::when_asked(move |shown| if shown { show(&asked) } else { quit_now(&asked) });
 
-            let menu = Menu::with_items(app, &[
-                &MenuItem::with_id(app, "open", "Open Edgeless", true, None::<&str>)?, &auto,
-                &PredefinedMenuItem::separator(app)?, &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
-            ])?;
             app.manage(update::News::default());
-            TrayIconBuilder::with_id("tray").icon(app.default_window_icon().unwrap().clone()).tooltip("Edgeless").menu(&menu).show_menu_on_left_click(false)
-                .on_menu_event(|h, e| match e.id.as_ref() {
-                    "open" => show(h),
-                    "auto" => {
-                        let app = h.state::<App>();
-                        let mut c = app.shared.config.lock().unwrap().clone();
-                        c.settings.auto = !c.settings.auto;
-                        if let Ok(c) = keep(&app, h, c, false) { let _ = h.emit("config", c); }
-                    }
-                    "quit" => quit_now(h),
-                    _ => {}
-                })
-                .on_tray_icon_event(|t, e| if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e { show(t.app_handle()); })
-                .build(app)?;
+            tray::create(app)?;
             // Opening it again while it's in the tray shows the window, whatever this is set to.
             // After an update the user asked for, the window comes back whatever it's set to.
             let quiet = std::env::args().any(|a| a == "--hidden") || (app.state::<App>().shared.config.lock().unwrap().settings.open_in_tray && !std::env::args().any(|a| a == "--takeover" || a == "--updated"));
@@ -403,6 +402,7 @@ fn main() {
         })
         // Alt+F4, or Close on the taskbar. On the overlay it's the same as Cancel.
         .on_window_event(|w, e| if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+            if w.label() == "draw" { api.prevent_close(); zones::close_draw(w.app_handle()); }
             if w.label().starts_with("area-") { close_area(w.app_handle(), None); }
             if w.label() == "main" { api.prevent_close(); close_main(w.app_handle()); }
         })

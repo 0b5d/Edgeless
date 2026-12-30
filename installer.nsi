@@ -16,10 +16,10 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
-VIProductVersion "1.5.0.0"
+VIProductVersion "1.10.0.0"
 VIAddVersionKey "ProductName" "Edgeless"
 VIAddVersionKey "FileDescription" "Edgeless Setup"
-VIAddVersionKey "FileVersion" "1.5.0"
+VIAddVersionKey "FileVersion" "1.10.0"
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 0b5d. MIT License."
 ; Asks Edgeless to quit, which also works when it runs as administrator and this doesn't.
 ; 0x8003 is QUIT in sys/src/win.rs. What doesn't answer is closed the hard way.
@@ -52,7 +52,7 @@ Section
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Edgeless.lnk" "$INSTDIR\Edgeless.exe"
   WriteRegStr HKCU "${UN}" "DisplayName" "Edgeless"
-  WriteRegStr HKCU "${UN}" "DisplayVersion" "1.5.0"
+  WriteRegStr HKCU "${UN}" "DisplayVersion" "1.10.0"
   WriteRegStr HKCU "${UN}" "DisplayIcon" "$INSTDIR\Edgeless.exe"
   WriteRegStr HKCU "${UN}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${UN}" "NoModify" 1

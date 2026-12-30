@@ -5,6 +5,7 @@
 use crate::{clone::{Clone, Look}, sound, win, window::{self, Before, Id, Trouble, Win}};
 use edgeless_core::{detect::{self, App, Known}, games, geometry, model::*};
 use serde::{Deserialize, Serialize};
+use zones_sys::{bar::{Ask, Spot, Top}, service};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -25,6 +26,10 @@ pub enum Msg {
     RestoreProfile(String),
     /// This program is about to get a profile, but what's open now waits until the user is ready.
     NotYet(String),
+    /// Something was done with the slim title bar over a borderless window.
+    Bar(Ask),
+    /// The open windows of a profile go to this zone.
+    ToZone(String, Spot),
     /// Games may have been installed.
     Known(Known),
     Quit(Sender<()>),
@@ -57,6 +62,8 @@ pub struct Open {
     pub trouble: Option<Trouble>,
     pub rect: Rect,
     pub client: (i32, i32),
+    /// The zone it was put in, when that's not the area of its profile.
+    pub moved: Option<Size>,
 }
 #[derive(Clone, Serialize, PartialEq, Default, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -96,7 +103,7 @@ pub fn write_file(path: &std::path::Path, text: &str) -> Result<(), String> {
 /// What has to survive a restart: how changed windows were, and which programs are muted.
 #[derive(Serialize, Deserialize, Default, PartialEq, Clone)]
 #[serde(default)]
-struct Kept { windows: Vec<Before>, muted: Vec<String> }
+struct Kept { windows: Vec<Before>, muted: Vec<String>, moved: Vec<(Id, u32, Size)> }
 
 /// A window Edgeless has changed.
 struct Held {
@@ -116,7 +123,15 @@ struct Held {
     /// The screen it was on, for profiles that use that one.
     screen: String,
     clone: Option<Clone>,
+    /// The zone it was put in, or the side of the screen, instead of the area of its profile.
+    moved: Option<Size>,
 }
+/// Taken out of its borderless area by the slim title bar. Maximizing it brings it back there.
+struct TakenOut { profile: String, before: Before, zoomed: bool, looks: u8, moved: Option<Size>, /** At the side of the screen, put there by Windows, and how often it was seen there since. */ snapped: bool, snaps: u8 }
+/// Being dragged out right now, and where that began. Escape puts it back.
+struct Pulled { id: Id, at: Rect, since: Instant, still: u8 }
+/// Was just put in a zone the user chose. `was`: the zone it was in before that, if any.
+struct Trial { id: Id, pid: u32, exe: String, was: Option<Size>, since: Instant }
 struct Info { seen: Seen, first: Instant, matched: Option<Instant>, rect: Rect, steady: u32 }
 
 struct Engine<F: Fn(Out)> {
@@ -126,10 +141,15 @@ struct Engine<F: Fn(Out)> {
     matcher: Matcher,
     config: Config,
     screens: Vec<Screen>,
+    /// The same screens as zones know them.
+    spots: Vec<(String, zones_core::Rect)>,
     info: HashMap<(Id, u32), Info>,
     held: HashMap<Id, Held>,
     /// Windows the user put back, left alone until they say otherwise.
     released: HashSet<Id>,
+    out_by_bar: HashMap<Id, TakenOut>,
+    pulled: Option<Pulled>,
+    trial: Option<Trial>,
     /// Programs already asked about since Edgeless started.
     offered: HashSet<String>,
     front: Id,
@@ -144,35 +164,50 @@ struct Engine<F: Fn(Out)> {
     sliding: bool,
 }
 
+/// The screens by the names zones use, with the part that's free. `fresh`: they may have been plugged in differently.
+fn spots(fresh: bool) -> Vec<(String, zones_core::Rect)> { if fresh { zones_sys::win::forget_screens(); } zones_sys::win::screens().into_iter().map(|s| (s.id, s.work)).collect() }
 /// How often a window that moves itself away is put back before giving up.
 const TRIES: u32 = 5;
 
 impl<F: Fn(Out)> Engine<F> {
-    fn does(&self, id: Option<&str>) -> Profile { id.and_then(|i| self.config.profile(i)).map(|p| self.config.settle(p).effect()).unwrap_or_default().effect() }
+    fn does(&self, id: Option<&str>, moved: Option<&Size>) -> Profile {
+        let plain = Profile::default();
+        let p = id.and_then(|i| self.config.profile(i)).unwrap_or(&plain);
+        let own = self.config.settle(p, &self.spots).effect();
+        // Another zone, while that's there.
+        let there = moved.map(|m| self.config.settle(&Profile { size: m.clone(), ..p.clone() }, &self.spots).effect());
+        there.filter(|t| matches!(t.size, Size::Area { .. })).unwrap_or(own)
+    }
 
     /// The area a profile asks for, or nothing while its screen is away.
     fn area(&self, p: &Profile, before: &Before, screen: &str) -> Option<Rect> {
         match &p.size {
             Size::Current | Size::Saved { .. } => self.screens.iter().find(|s| s.id == screen).or_else(|| geometry::screen_of(&self.screens, &before.rect)).or(self.screens.iter().find(|s| s.primary)).map(|s| s.rect),
+            // Only still a zone when the screen it's on isn't there.
+            Size::Zone { .. } => None,
             Size::Screen { id } => self.screens.iter().find(|s| s.id == *id).map(|s| s.rect),
             Size::Area { rect } => self.screens.iter().any(|s| s.rect.overlap(rect) > 0).then_some(*rect),
         }
     }
 
-    fn apply(&mut self, id: Id, pid: u32, exe: &str, profile: Option<String>) -> Option<Trouble> {
+    fn apply(&mut self, id: Id, pid: u32, exe: &str, profile: Option<String>, moved: Option<Size>) -> Option<Trouble> {
         self.released.remove(&id);
-        let does = self.does(profile.as_deref());
+        if self.out_by_bar.remove(&id).is_some() { self.tell_away(); }
+        let does = self.does(profile.as_deref(), moved.as_ref());
         // How it was before the first change, also when that was in an earlier run.
         let mut h = match self.held.remove(&id) {
             Some(h) => h,
             None => {
+                // If it's in a zone, it gets its own frame back there before anything about it is remembered.
+                zones_sys::service::hand_over(id);
                 let b = self.kept.windows.iter().find(|b| b.same_window(id, pid)).cloned().or_else(|| Before::of(id, pid));
-                let Some(before) = b else { return Some(Trouble::Failed) };
+                let Some(before) = b else { zones_sys::service::hand_back(id); return Some(Trouble::Failed) };
                 let screen = geometry::screen_of(&self.screens, &before.rect).map(|s| s.id.clone()).unwrap_or_default();
-                Held { before, exe: exe.into(), profile: None, does: does.clone(), goal: Rect::default(), at: Rect::default(), shaped: false, tries: 0, since: Instant::now(), trouble: None, screen, clone: None }
+                Held { before, exe: exe.into(), profile: None, does: does.clone(), goal: Rect::default(), at: Rect::default(), shaped: false, tries: 0, since: Instant::now(), trouble: None, screen, clone: None, moved: None }
             }
         };
         h.profile = profile;
+        h.moved = moved;
         h.does = does;
         h.tries = 0;
         self.place(&mut h, false);
@@ -225,6 +260,7 @@ impl<F: Fn(Out)> Engine<F> {
         let Some(mut h) = self.held.remove(&id) else { return None };
         h.clone = None;
         let r = window::restore(&h.before);
+        zones_sys::service::hand_back(id);
         self.kept.windows.retain(|b| b.id != id);
         self.focus(true);
         self.remember();
@@ -232,13 +268,148 @@ impl<F: Fn(Out)> Engine<F> {
     }
 
     fn remember(&mut self) {
-        let mut k = Kept { windows: self.held.values().map(|h| h.before.clone()).collect(), muted: self.muted.iter().cloned().collect() };
+        let mut k = Kept { windows: self.held.values().map(|h| h.before.clone()).collect(), muted: self.muted.iter().cloned().collect(), moved: self.held.values().filter_map(|h| Some((h.before.id, h.before.pid, h.moved.clone()?))).collect() };
         // From an earlier run, still open and not picked up again yet.
         for b in &self.kept.windows { if !k.windows.iter().any(|x| x.id == b.id) && window::exists(b.id, b.pid) { k.windows.push(b.clone()); } }
+        for m in &self.kept.moved { if !self.held.contains_key(&m.0) && k.windows.iter().any(|b| b.same_window(m.0, m.1)) { k.moved.push(m.clone()); } }
         k.windows.sort_by_key(|b| b.id);
+        k.moved.sort_by_key(|m| m.0);
         k.muted.sort();
         self.kept = k;
         self.write();
+        self.bars();
+    }
+    /// Tells which windows get a slim title bar.
+    fn bars(&self) {
+        let mut t: Vec<Top> = self.held.iter().filter(|(_, h)| h.shaped && h.does.has_bar() && matches!(h.trouble, None | Some(Trouble::Fights))).map(|(id, h)| {
+            let l = &h.does.bar_look;
+            Top { id: *id, range: l.range, look: zones_core::model::Look { paint: l.paint, color: l.color.clone(), ..Default::default() } }
+        }).collect();
+        t.sort_by_key(|t| t.id);
+        service::bars(t);
+        // Ones that can be put in a zone: borderless already, or an ordinary window for as long as nothing else makes it borderless.
+        let can = |p: Option<&str>, on: bool| p.and_then(|p| self.config.profile(p)).is_some_and(|p| p.in_zones && (p.enabled || on));
+        let mut all: std::collections::BTreeSet<Id> = self.held.iter().filter(|(_, h)| can(h.profile.as_deref(), true)).map(|(i, _)| *i).collect();
+        all.extend(self.info.iter().filter(|((i, _), _)| !self.held.contains_key(i) && (self.released.contains(i) || !self.config.settings.auto)).filter(|(_, i)| can(self.matcher.find(&i.seen), false)).map(|((i, _), _)| *i));
+        zones_sys::engine::roaming(all);
+        zones_sys::engine::games(self.held.iter().filter(|(_, h)| h.profile.as_deref().and_then(|p| self.config.profile(p)).is_some_and(|p| p.game)).map(|(i, _)| *i).collect());
+    }
+    /// Puts a window in a zone, with everything else the way its profile says.
+    fn to_zone(&mut self, id: Id, s: Spot) {
+        let Some((exe, pid, found)) = self.info.iter().find(|(k, _)| k.0 == id).map(|(k, i)| (i.seen.exe.clone(), k.1, self.matcher.find(&i.seen).map(String::from))) else { return };
+        let was = self.held.get(&id).map(|h| h.moved.clone());
+        let profile = match self.held.get(&id) { Some(h) => h.profile.clone(), None => self.out_by_bar.get(&id).map(|o| o.profile.clone()).or(found) };
+        // Without a profile only when it's borderless already, by the shortcut.
+        if was.is_none() && profile.is_none() { return; }
+        if !s.asked && !profile.as_deref().and_then(|p| self.config.profile(p)).is_some_and(|p| p.in_zones) { return; }
+        let Some(r) = self.config.zones.spot(&s.layout, s.zone, &s.screen, &self.spots) else { return };
+        if self.pulled.as_ref().is_some_and(|p| p.id == id) { self.pulled = None; }
+        let moved = Some(Size::Zone { layout: s.layout, zone: s.zone, screen: s.screen });
+        if !self.held.contains_key(&id) {
+            let known = self.out_by_bar.get(&id).map(|o| o.before.clone()).or_else(|| self.kept.windows.iter().find(|b| b.same_window(id, pid)).cloned());
+            let Some(b) = known.or_else(|| Before::of(id, pid)).map(Before::small) else { return };
+            let b = match s.normal { Some(n) => b.at(Rect::new(n.x, n.y, n.w, n.h)), None => b };
+            self.kept.windows.retain(|x| x.id != id);
+            self.kept.windows.push(b);
+            service::hand_over(id);
+            // Straight from maximized to its place, without showing its old size in between.
+            if window::zoomed(id) { let _ = zones_sys::win::settle_at(id, r); }
+        }
+        self.apply(id, pid, &exe, profile, moved);
+        self.trial = was.filter(|_| s.asked).map(|was| Trial { id, pid, exe, was, since: Instant::now() });
+    }
+    /// Some apps don't get as small as a zone is. One that was just put there goes back to where it was.
+    fn judge(&mut self) {
+        if !self.trial.as_ref().is_some_and(|t| t.since.elapsed() > Duration::from_millis(1500)) { return; }
+        let t = self.trial.take().unwrap();
+        let Some(h) = self.held.get(&t.id).filter(|h| h.shaped && h.does.mode == Mode::Modify && !window::minimized(t.id)) else { return };
+        let (g, Some(r)) = (h.goal, zones_sys::win::seen(t.id)) else { return };
+        if r.w <= g.w + g.w / 10 + 8 && r.h <= g.h + g.h / 10 + 8 { return; }
+        let (profile, name) = (h.profile.clone(), h.profile.as_deref().and_then(|p| self.config.profile(p)).map_or(t.exe.clone(), |p| p.name.clone()));
+        zones_sys::log!("{} doesn't fit there: {}x{} for {}x{}, so it goes back", t.exe, r.w, r.h, g.w, g.h);
+        self.apply(t.id, t.pid, &t.exe, profile, t.was);
+        service::say(t.id, format!("{name} doesn’t get that small, so it went back"));
+    }
+    /// The frame comes back, at its ordinary size. `to`: under the mouse instead, held at that spot, all in one step.
+    fn take_out(&mut self, id: Id, to: Option<(Rect, (i32, i32))>) {
+        let Some(h) = self.held.remove(&id) else { return };
+        let before = h.before.clone().small();
+        let _ = window::restore(&before.clone().at(to.map_or(before.rect, |t| t.0)));
+        if let Some(profile) = h.profile.clone() { self.out_by_bar.insert(id, TakenOut { profile, before, zoomed: window::zoomed(id), looks: 0, moved: h.moved.clone(), snapped: zones_sys::win::snapped(id), snaps: 0 }); self.tell_away(); }
+        service::hand_back(id);
+        // First the drag, then everything that can wait.
+        if let Some((_, grip)) = to { if let Some(at) = window::place(id) { self.pulled = Some(Pulled { id, at, since: Instant::now(), still: 0 }); service::carry(id, grip); } }
+        self.released.insert(id);
+        self.kept.windows.retain(|b| b.id != id);
+        self.focus(true);
+        self.remember();
+    }
+    fn tell_away(&self) { zones_sys::engine::away(self.out_by_bar.keys().copied().collect()); }
+    /// Borderless again, the way its profile says.
+    fn bring_back(&mut self, id: Id) {
+        let Some(o) = self.out_by_bar.remove(&id) else { return };
+        self.tell_away();
+        if self.config.profile(&o.profile).is_none() { return; }
+        let Some((exe, pid)) = self.info.iter().find(|(k, _)| k.0 == id).map(|(k, i)| (i.seen.exe.clone(), k.1)) else { return };
+        // How it was is known from the first time. A maximized window can't tell.
+        self.kept.windows.retain(|x| x.id != id);
+        self.kept.windows.push(o.before);
+        self.apply(id, pid, &exe, Some(o.profile), o.moved);
+    }
+    fn from_bar(&mut self, a: Ask) {
+        match a {
+            Ask::Release(id) => self.take_out(id, None),
+            Ask::DragOut(id, part, y) => {
+                let Some(r) = self.held.get(&id).map(|h| h.before.rect) else { return };
+                let (c, grip) = (zones_sys::win::cursor(), zones_sys::bar::grip(id, r.w, part, y));
+                self.take_out(id, Some((Rect::new(c.0 - grip.0, c.1 - grip.1, r.w, r.h), grip)));
+            }
+            Ask::Place(id, s) => self.to_zone(id, s),
+            _ => {}
+        }
+    }
+    /// What became of windows the slim title bar let go of.
+    fn after_bar(&mut self) {
+        if let Some(p) = &mut self.pulled {
+            let over = p.since.elapsed() > Duration::from_millis(150) && zones_sys::win::moving() != Some(p.id) && !zones_sys::bar::carrying() && !zones_sys::bar::holding(p.id);
+            p.still = if over { p.still + 1 } else { 0 };
+            // Seen a few times, so the other side has had a look at how it ended.
+            if p.still > 2 {
+                let (id, at) = (p.id, p.at);
+                self.pulled = None;
+                // Given up with Escape, or not really moved.
+                if zones_sys::bar::escaped(id) || window::place(id).is_some_and(|r| r.near(&at, 1)) { self.bring_back(id); }
+                // Wherever it is now, it was put there by this drag.
+                else if let Some(o) = self.out_by_bar.get_mut(&id) { o.snapped = false; }
+            }
+            return;
+        }
+        let mut there = vec![];
+        let up: Vec<Id> = self.out_by_bar.iter_mut().filter_map(|(id, o)| {
+            let z = window::zoomed(*id);
+            // One that can go to zones may be on its way to one, so that gets a moment.
+            let wait = z && !o.zoomed && o.looks == 0 && self.config.zones.on && self.config.profile(&o.profile).is_some_and(|p| p.in_zones);
+            o.looks = wait as u8;
+            if wait { return None; }
+            let up = z && !o.zoomed;
+            o.zoomed = z;
+            // Windows put it at the side or in a corner: that's its area now.
+            let side = !z && !window::minimized(*id) && zones_sys::win::snapped(*id);
+            if !side { o.snapped = false; }
+            o.snaps = if side && !o.snapped && zones_sys::win::moving().is_none() && !zones_sys::win::pressed() { o.snaps + 1 } else { 0 };
+            if o.snaps > 1 { if let Some(r) = zones_sys::win::seen(*id) { there.push((*id, r)); } }
+            // Its last ordinary place is the one it gets back later.
+            if let Some(r) = window::place(*id).filter(|_| !z && !side && !window::minimized(*id)) { o.before.rect = r; }
+            up.then_some(*id)
+        }).collect();
+        for id in up { self.bring_back(id); }
+        for (id, r) in there {
+            if let Some(o) = self.out_by_bar.get_mut(&id) { o.moved = Some(Size::Area { rect: Rect::new(r.x, r.y, r.w, r.h) }); }
+            // An ordinary window at that place, so Windows doesn't move it along with the ones next to it.
+            service::hand_over(id);
+            let _ = zones_sys::win::settle_at(id, r);
+            self.bring_back(id);
+        }
     }
 
     fn write(&mut self) {
@@ -249,6 +420,12 @@ impl<F: Fn(Out)> Engine<F> {
     /// Everything that depends on which window is in use: taskbar, sound and pointer.
     fn focus(&mut self, all: bool) {
         let now = window::front();
+        // While a zone is being chosen it's still the same app that counts, but its pointer is free.
+        if zones_sys::swap::open() != 0 {
+            if self.pointing { window::clip(None); self.pointing = false; }
+            window::pointer(true);
+            return;
+        }
         let changed = now != self.front;
         self.front = now;
         if changed { window::raise_pinned(); }
@@ -292,15 +469,16 @@ impl<F: Fn(Out)> Engine<F> {
     fn look(&mut self) {
         let screens = window::screens();
         // All screens gone means they're asleep or being changed, so nothing is moved.
-        if !screens.is_empty() { self.screens = screens; }
+        if !screens.is_empty() && screens != self.screens { self.screens = screens; self.spots = spots(true); self.redo(); }
         self.sliding = window::taskbar_slides();
         let wins = window::all();
         let now = Instant::now();
         let open: HashSet<Id> = wins.iter().map(|w| w.id).collect();
         self.info.retain(|k, _| open.contains(&k.0) || window::exists(k.0, k.1));
         self.released.retain(|i| window::exists_any(*i));
+        if self.out_by_bar.keys().any(|i| !window::exists_any(*i)) { self.out_by_bar.retain(|i, _| window::exists_any(*i)); self.tell_away(); }
         let gone: Vec<Id> = self.held.iter().filter(|(i, h)| !window::exists(**i, h.before.pid)).map(|(i, _)| *i).collect();
-        for g in gone { self.held.remove(&g); self.kept.windows.retain(|b| b.id != g); }
+        for g in gone { self.held.remove(&g); zones_sys::service::hand_back(g); self.kept.windows.retain(|b| b.id != g); }
 
         let mut list = vec![];
         let mut offers = vec![];
@@ -329,7 +507,9 @@ impl<F: Fn(Out)> Engine<F> {
                 let splash = w.bare && !ours && w.rect.w < 1000 && w.rect.h < 700 && first.elapsed() < Duration::from_secs(20);
                 if left.is_zero() && steady >= 1 && !splash && !w.minimized {
                     let pid = w.pid;
-                    self.apply(w.id, pid, &seen.exe, id.clone());
+                    // Also in the zone it was in before Edgeless was restarted.
+                    let moved = self.kept.moved.iter().find(|m| (m.0, m.1) == (w.id, pid)).map(|m| m.2.clone());
+                    self.apply(w.id, pid, &seen.exe, id.clone(), moved);
                 }
             } else if id.is_none() && game && self.config.settings.auto && self.config.settings.offer && !self.held.contains_key(&w.id) && !self.released.contains(&w.id) {
                 let known = self.offered.contains(&seen.exe) || self.config.settings.ignored.iter().any(|a| a.exe == seen.exe);
@@ -350,6 +530,7 @@ impl<F: Fn(Out)> Engine<F> {
                 id: w.id, title: w.title.clone(), exe: seen.exe, path: seen.path, profile: h.map_or(id, |h| h.profile.clone()), game, released: self.released.contains(&w.id), waiting,
                 on: h.is_some_and(|h| !matches!(h.trouble, Some(Trouble::Admin | Trouble::Busy | Trouble::NoScreen | Trouble::Failed))), trouble: h.and_then(|h| h.trouble),
                 rect: window::place(w.id).unwrap_or(w.rect), client: h.filter(|h| h.shaped).map_or_else(|| window::inside(w.id).map_or((0, 0), |c| (c.w, c.h)), |h| h.before.client),
+                moved: h.and_then(|h| h.moved.clone()),
             });
         }
         self.focus(true);
@@ -365,7 +546,8 @@ impl<F: Fn(Out)> Engine<F> {
     }
 
     fn tend(&self, h: &mut Held, w: &Win, steady: u32) {
-        if w.minimized { return; }
+        // While the user drags it by its own title bar, it's left to them.
+        if w.minimized || zones_sys::win::moving() == Some(w.id) { return; }
         let Some(goal) = self.goal(h) else { h.trouble = Some(Trouble::NoScreen); return };
         // A screen came back or changed its size.
         if goal != h.goal || h.trouble == Some(Trouble::NoScreen) { h.tries = 0; return self.place(h, false); }
@@ -403,23 +585,32 @@ impl<F: Fn(Out)> Engine<F> {
             let Some(profile) = self.held[&id].profile.clone() else { continue };
             let still = self.config.profile(&profile).is_some_and(|p| (p.enabled || old.profile(&profile).is_some_and(|o| !o.enabled)) && self.info.iter().find(|(k, _)| k.0 == id).is_none_or(|(_, i)| fits(&p.matching, &i.seen) || old.profile(&profile).is_some_and(|o| o.matching == p.matching)));
             if !still { self.restore(id); continue; }
-            let does = self.does(Some(&profile));
-            if does != self.held[&id].does {
-                let mut h = self.held.remove(&id).unwrap();
-                h.does = does;
-                h.tries = 0;
-                self.place(&mut h, false);
-                self.held.insert(id, h);
-                self.remember();
-            }
+            // Another area was chosen, or it may not go to zones any more: back to where it belongs.
+            let other = self.config.profile(&profile).is_some_and(|p| old.profile(&profile).is_some_and(|o| o.size != p.size || o.in_zones && !p.in_zones && matches!(self.held[&id].moved, Some(Size::Zone { .. }))));
+            if other { self.held.get_mut(&id).unwrap().moved = None; }
+            self.again(id, &profile);
         }
+        self.remember();
+    }
+    /// Everything that's borderless, after the screens changed.
+    fn redo(&mut self) { for (id, p) in self.held.iter().filter_map(|(i, h)| Some((*i, h.profile.clone()?))).collect::<Vec<_>>() { self.again(id, &p); } }
+    /// Does what its profile says now, if that's something else than before.
+    fn again(&mut self, id: Id, profile: &str) {
+        let does = self.does(Some(profile), self.held[&id].moved.as_ref());
+        if does == self.held[&id].does { return; }
+        let mut h = self.held.remove(&id).unwrap();
+        h.does = does;
+        h.tries = 0;
+        self.place(&mut h, false);
+        self.held.insert(id, h);
+        self.remember();
     }
 
     fn by_hand(&mut self, id: Id) -> Option<Trouble> {
         let Some(((_, pid), i)) = self.info.iter().find(|(k, _)| k.0 == id) else { return Some(Trouble::Failed) };
         let (pid, seen) = (*pid, i.seen.clone());
         let profile = self.matcher.find(&seen).map(String::from);
-        self.apply(id, pid, &seen.exe, profile)
+        self.apply(id, pid, &seen.exe, profile, None)
     }
     fn windows_of(&self, profile: &str) -> Vec<Id> {
         self.shared.status.lock().unwrap().windows.iter().filter(|w| w.profile.as_deref() == Some(profile)).map(|w| w.id).collect()
@@ -428,6 +619,8 @@ impl<F: Fn(Out)> Engine<F> {
     fn handle(&mut self, m: Msg) -> bool {
         match m {
             Msg::Config => self.reload(),
+            Msg::Bar(a) => self.from_bar(a),
+            Msg::ToZone(p, s) => for id in self.windows_of(&p) { self.to_zone(id, s.clone()); },
             Msg::Known(k) => self.known = k,
             Msg::NotYet(exe) => {
                 let open: Vec<Id> = self.info.iter().filter(|(k, i)| i.seen.exe == exe && !self.held.contains_key(&k.0)).map(|(k, _)| k.0).collect();
@@ -487,6 +680,8 @@ pub fn start_every(shared: Arc<Shared>, every: Duration, out: impl Fn(Out) + Sen
     let (tx, rx): (Sender<Msg>, Receiver<Msg>) = channel();
     let (t, k) = (tx.clone(), tx.clone());
     std::thread::spawn(move || {
+        let b = k.clone();
+        service::on_bar(move |a| { let _ = b.send(Msg::Bar(a)); });
         win::listen(move || { let _ = t.send(Msg::Toggle); });
         sound::ready();
         let kept: Kept = std::fs::read_to_string(shared.dir.join("state.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
@@ -496,7 +691,7 @@ pub fn start_every(shared: Arc<Shared>, every: Duration, out: impl Fn(Out) + Sen
         let config = shared.config.lock().unwrap().clone();
         win::set_hotkey(&config.settings.hotkey);
         let mut e = Engine {
-            matcher: Matcher::new(&config), config, shared, out, known: Known { dirs: vec![], windows: win::windows_games() }, screens: window::screens(), info: HashMap::new(), held: HashMap::new(), released: HashSet::new(),
+            matcher: Matcher::new(&config), config, shared, out, known: Known { dirs: vec![], windows: win::windows_games() }, screens: window::screens(), spots: spots(false), info: HashMap::new(), held: HashMap::new(), released: HashSet::new(), out_by_bar: HashMap::new(), pulled: None, trial: None,
             offered: HashSet::new(), front: 0, muted: kept.muted.iter().cloned().collect(), kept, written: String::new(), tick: every, pointing: false, sliding: window::taskbar_slides(),
         };
         // Looking through the stores' records can take a moment.
@@ -506,8 +701,10 @@ pub fn start_every(shared: Arc<Shared>, every: Duration, out: impl Fn(Out) + Sen
         });
         let mut last: Option<Instant> = None;
         loop {
+            e.after_bar();
+            e.judge();
             if last.is_none_or(|l| l.elapsed() >= e.tick) { e.look(); last = Some(Instant::now()); } else { e.focus(false); }
-            match rx.recv_timeout(Duration::from_millis(200).min(e.tick)) {
+            match rx.recv_timeout(Duration::from_millis(if e.pulled.is_some() { 25 } else { 200 }).min(e.tick)) {
                 Ok(m) => { if !e.handle(m) { return; } last = None; }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => { e.end(); return; }

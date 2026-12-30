@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import type { Config, Match, Offer, Program, Rect, Screen, Settings, Snapshot, Status } from './model';
+import type { Draw, Found as FoundLayout, Layout, Program as ZoneProgram, Status as ZoneStatus } from './zones/model';
 import { mock } from './mock';
 
 export type Found = { version: string; notes: string[] };
@@ -28,7 +29,8 @@ export const api = {
   artSettings: (s: { online?: boolean; key?: string }) => call<void>('art_settings', { online: null, key: null, ...s }),
   artKeyPage: () => call<void>('art_key_page'),
   minimize: () => (real ? getCurrentWindow().minimize() : void mock.log.push('minimize')),
-  maximize: () => (real ? getCurrentWindow().toggleMaximize() : void mock.log.push('maximize')),
+  /** With the number of the mouse button, since one of them can stand for a zone. */
+  maximize: (button = 0) => (real ? call<void>('maximize', { button: ['left', 'middle', 'right', 'back', 'forward'][button] ?? 'left' }) : void mock.log.push(['maximize', button])),
   drag: () => (real ? getCurrentWindow().startDragging() : void mock.log.push('drag')),
   close: () => call<void>('close_window'),
   snapshot: () => call<Snapshot>('snapshot'),
@@ -52,6 +54,18 @@ export const api = {
   restore: (file: string) => call<Config>('restore', { file }),
   exportFile: (profile?: string) => call<boolean>('export_file', { profile: profile ?? null }),
   importFile: () => call<{ config: Config; whole: boolean; count: number } | null>('import_file'),
+  onZones: (f: (s: ZoneStatus) => void) => on('zones', f),
+  /** Puts what's open of a profile in a zone. */
+  toZone: (profile: string, to: { layout: string; zone: number; screen: string }) => call<void>('to_zone', { profile, layout: to.layout, zone: to.zone, screen: to.screen }),
+  zoneAct: (what: 'flash' | 'closeZones') => call<void>('zone_act', { what }),
+  program: (path: string) => call<ZoneProgram>('program', { path }),
+  fancyRead: (file: string | null, size: { w: number; h: number }) => call<{ found: FoundLayout[]; file: string }>('fancy_read', { file, w: size.w, h: size.h }),
+  fancyFile: () => call<string | null>('fancy_file'),
+  fancyBring: (layouts: Layout[]) => call<Config>('fancy_bring', { layouts }),
+  drawOpen: (layout: string, screen: string) => call<void>('draw_open', { layout, screen }),
+  drawStart: () => call<Draw | null>('draw_start'),
+  drawShow: () => call<void>('draw_show'),
+  drawDone: () => call<void>('draw_done'),
   autostart: (on: boolean) => call<boolean>('set_autostart', { on }),
   restartAdmin: () => call<boolean>('restart_admin'),
   updateCheck: () => call<Found | null>('update_check'),

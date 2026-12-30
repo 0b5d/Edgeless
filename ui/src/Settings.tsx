@@ -1,32 +1,12 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api } from './api';
-import { type Config, dims, type Hotkey, keyText, type SavedArea, type Settings, type Snapshot, type Status, usedBy, usualKeys } from './model';
-import { AppIcon, Choice, Icon, Menu, Modal, Switch } from './parts';
+import { type Config, dims, keyText, type SavedArea, type Settings, type Snapshot, type Status, usedBy, usualKeys } from './model';
+import { AppIcon, Choice, HotkeyBox, Icon, Menu, Modal, Switch } from './parts';
 import { Zone } from './Editor';
 import { KeyForm, type Pics } from './art';
 
 /** "2026-12-25 21-40-12.json" as a date people read. */
 const when = (f: string) => { const [d, t] = f.replace('.json', '').split(' '); const x = new Date(`${d}T${(t ?? '').replaceAll('-', ':')}`); return isNaN(+x) ? f : x.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
-
-function HotkeyBox({ value, set }: { value: Hotkey; set: (h: Hotkey) => void }) {
-  const [on, setOn] = useState(false);
-  useEffect(() => {
-    if (!on) return;
-    const f = (e: KeyboardEvent) => {
-      e.preventDefault(); e.stopPropagation();
-      if (e.key === 'Escape') return setOn(false);
-      if (['Control', 'Alt', 'Shift', 'Meta', 'AltGraph', 'Dead', 'Process', 'Unidentified'].includes(e.key) || !e.keyCode) return;
-      const alone = !e.ctrlKey && !e.altKey && !e.metaKey, fkey = /^F\d+$/.test(e.key);
-      if (alone && !fkey && !['Pause', 'ScrollLock'].includes(e.key)) return; // a plain letter would stop working everywhere
-      const name = /^Key[A-Z]$/.test(e.code) ? e.code[3] : /^Digit\d$/.test(e.code) ? e.code[5] : e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key.replace('Arrow', '');
-      set({ on: true, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, win: e.metaKey, vk: e.keyCode, name });
-      setOn(false);
-    };
-    addEventListener('keydown', f, true);
-    return () => removeEventListener('keydown', f, true);
-  }, [on]);
-  return <button class={'plain hot' + (on ? ' on' : '')} disabled={!value.on} onClick={() => setOn(!on)} onBlur={() => setOn(false)}>{on ? 'Press the keys…' : keyText(value)}</button>;
-}
 
 /** Looks only when asked, and installs only when told to. */
 function Updates({ version, auto, setAuto, tell, setTell }: { version: string; auto: boolean; setAuto: (on: boolean) => void; tell: boolean; setTell: (on: boolean) => void }) {

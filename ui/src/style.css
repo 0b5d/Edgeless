@@ -187,6 +187,10 @@ html.clear, html.clear body { background: transparent; }
 .wheres .draw { position: relative; } .wheres .draw b { padding-right: 20px; } .draw .ic { position: absolute; right: 11px; top: 12px; opacity: .6; } .draw:hover .ic, .draw[aria-checked=true] .ic { opacity: 1; }
 /* The user's own areas: the same buttons, with a look at where the area is */
 .wheres.kept { margin-top: -4px; } .kept button { padding-bottom: 12px; } .zone { display: block; width: 100%; height: auto; margin-top: 8px; }
-.zone .glass { fill: color-mix(in srgb, var(--ink) 8%, transparent); stroke: color-mix(in srgb, var(--ink) 34%, transparent); stroke-width: 1.200; } .zone .spot { fill: var(--lamp); } .kept [aria-checked=true] .glass { fill: color-mix(in srgb, var(--on-accent) 13%, transparent); stroke: color-mix(in srgb, var(--on-accent) 58%, transparent); }
-.card { container-type: inline-size; } @container (max-width: 470px) { .nums .num .spin { width: 84px; } .wheres { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.row-app .look { flex: none; width: 112px; } .row-app .look .zone { margin: 0; }
+.zone .glass { fill: color-mix(in srgb, var(--ink) 8%, transparent); stroke: color-mix(in srgb, var(--ink) 34%, transparent); stroke-width: 1.200; } .zone .spot { fill: var(--lamp); } .wheres [aria-checked=false] .spot { fill: color-mix(in srgb, var(--ink) 30%, transparent); } .wheres [aria-checked=true] .glass { fill: color-mix(in srgb, var(--on-accent) 13%, transparent); stroke: color-mix(in srgb, var(--on-accent) 58%, transparent); }
+.card { container-type: inline-size; } @container (max-width: 470px) { .nums .num .spin { width: 84px; } .wheres { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container (min-width: 471px) and (max-width: 569px) { .wheres { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.wheres button { padding-inline: 11px; } .wheres .opened { box-shadow: inset 0 0 0 1.500px var(--accent), 0 2px 0 var(--btn-drop); }
+.zonepick { display: grid; gap: 10px; padding: 12px 14px; border-radius: 12px; background: var(--group); border: 1px solid var(--line); }
+.look { flex: none; width: 112px; } .look .zone { margin: 0; } .now { display: flex; align-items: center; gap: 14px; margin-top: 4px; } .now .note { margin: 0; }
+.slim { display: grid; gap: 14px; padding: 2px 0 14px 22px; } .slim .note { margin: 0; }

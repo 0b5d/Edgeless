@@ -80,6 +80,7 @@ pub fn exists(id: Id, pid: u32) -> bool {
     let mut p = 0;
     unsafe { IsWindow(Some(h(id))).as_bool() && { GetWindowThreadProcessId(h(id), Some(&mut p)); p == pid } }
 }
+pub fn zoomed(id: Id) -> bool { unsafe { IsZoomed(h(id)).as_bool() } }
 pub fn exists_any(id: Id) -> bool { unsafe { IsWindow(Some(h(id))).as_bool() } }
 pub fn minimized(id: Id) -> bool { unsafe { IsIconic(h(id)).as_bool() } }
 pub fn front() -> Id { unsafe { GetForegroundWindow().0 as isize } }
@@ -115,6 +116,9 @@ impl Before {
             Some(Before { id, pid, style: GetWindowLongW(w, GWL_STYLE) as u32, ex: GetWindowLongW(w, GWL_EXSTYLE) as u32, rect: r, client: (c.w, c.h), menu: GetMenu(w).0 as isize, zoomed })
         }
     }
+    pub fn at(self, rect: Rect) -> Before { Before { rect, ..self } }
+    /// Goes back to its ordinary size, also if it was maximized.
+    pub fn small(self) -> Before { Before { zoomed: false, ..self } }
     fn topmost(&self) -> bool { self.ex & WS_EX_TOPMOST.0 != 0 }
     pub fn same_window(&self, id: Id, pid: u32) -> bool { self.id == id && self.pid == pid }
 }

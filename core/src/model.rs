@@ -36,6 +36,8 @@ pub enum Size {
     Area { rect: Rect },
     /// One of the user's saved areas, so changing that changes every profile that uses it.
     Saved { id: String },
+    /// A zone of one of the layouts, also while another layout is in use.
+    Zone { layout: String, zone: usize, screen: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -86,23 +88,35 @@ pub struct Profile {
     pub reverse: bool,
     pub redraw: bool,
     pub nudge: bool,
+    /// A slim title bar slides over the window when the mouse is at its top edge.
+    pub title_bar: bool,
+    /// Its window can be put in any zone, and is borderless there with these settings.
+    pub in_zones: bool,
+    pub bar_look: BarLook,
 }
+/// The color of that title bar, and how close the mouse has to be.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BarLook { pub paint: zones_core::model::Paint, pub color: String, pub range: i32 }
+impl Default for BarLook { fn default() -> Self { let l = zones_core::model::Look::default(); BarLook { paint: l.paint, color: l.color, range: 10 } } }
 impl Default for Profile {
     fn default() -> Self {
         Profile {
             id: String::new(), name: String::new(), enabled: true, matching: Match::default(), app: None, game: false, mode: Mode::Modify, size: Size::Current, fit: Fit::Fill,
             keep_frame: false, offsets: Offsets::default(), crop: Offsets::default(), crop_gap: false, on_top: false, maximize: false, remove_menu: false, hide_taskbar: false, taskbar_back: true, mute: false, delay: 0,
-            keep_cursor: false, hide_cursor: false, reverse: false, redraw: false, nudge: false,
+            keep_cursor: false, hide_cursor: false, reverse: false, redraw: false, nudge: false, title_bar: false, in_zones: false, bar_look: BarLook::default(),
         }
     }
 }
 impl Profile {
     /// What it does to a window. Two profiles with the same answer need no change on screen.
     pub fn effect(&self) -> Profile {
-        Profile { id: String::new(), name: String::new(), enabled: true, matching: Match::default(), app: None, game: false, delay: 0, ..self.clone() }
+        Profile { id: String::new(), name: String::new(), enabled: true, matching: Match::default(), app: None, game: false, in_zones: false, delay: 0, ..self.clone() }
     }
+    /// Only for a window that has lost its own.
+    pub fn has_bar(&self) -> bool { self.title_bar && self.mode == Mode::Modify && !self.keep_frame }
     /// The same treatment for another app.
-    pub fn like(&self) -> Profile { self.effect() }
+    pub fn like(&self) -> Profile { Profile { in_zones: self.in_zones, ..self.effect() } }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -151,7 +165,7 @@ impl Default for Settings {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Config { pub profiles: Vec<Profile>, pub areas: Vec<SavedArea>, pub settings: Settings }
+pub struct Config { pub profiles: Vec<Profile>, pub areas: Vec<SavedArea>, pub settings: Settings, /** Where maximized windows go. */ pub zones: zones_core::model::Config }
 
 pub fn safe_id(id: &str) -> bool { !id.is_empty() && id.len() < 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') }
 
@@ -163,6 +177,7 @@ impl Config {
     }
     /// Puts right what a hand-edited or older file could have wrong.
     pub fn tidy(&mut self) {
+        self.zones.tidy();
         let size = |r: &mut Rect| { r.w = r.w.clamp(64, 40000); r.h = r.h.clamp(64, 40000); };
         let mut ids = HashSet::new();
         for (n, a) in self.areas.iter_mut().enumerate() {
@@ -182,11 +197,15 @@ impl Config {
             }
             p.name = p.name.trim().chars().take(80).collect();
             p.delay = p.delay.min(600);
+            p.bar_look.range = p.bar_look.range.clamp(1, 300);
+            let c = &p.bar_look.color;
+            if c.len() != 7 || !c.starts_with('#') || !c[1..].bytes().all(|x| x.is_ascii_hexdigit()) { p.bar_look.color = BarLook::default().color; }
             for o in [&mut p.offsets.left, &mut p.offsets.top, &mut p.offsets.right, &mut p.offsets.bottom] { *o = (*o).clamp(-20000, 20000); }
             for o in [&mut p.crop.left, &mut p.crop.top, &mut p.crop.right, &mut p.crop.bottom] { *o = (*o).clamp(0, 20000); }
             match &mut p.size {
                 Size::Area { rect } => size(rect),
                 Size::Saved { id } if !ids.contains(id) => p.size = Size::Current,
+                Size::Zone { layout, zone, .. } if !self.zones.layouts.iter().any(|l| l.id == *layout && *zone < l.zones.len()) => p.size = Size::Current,
                 _ => {}
             }
         }
@@ -194,9 +213,22 @@ impl Config {
     }
     pub fn profile(&self, id: &str) -> Option<&Profile> { self.profiles.iter().find(|p| p.id == id) }
 
-    /// The profile with its saved area filled in, for doing something with it.
-    pub fn settle(&self, p: &Profile) -> Profile {
+    /// Programs a profile makes borderless by itself, so nothing else moves their windows first.
+    pub fn spoken_for(&self) -> std::collections::BTreeSet<String> {
+        if !self.settings.auto { return Default::default(); }
+        self.profiles.iter().filter(|p| p.enabled && p.matching.by == By::Exe).map(|p| format!("{}.exe", stem(&p.matching.text))).collect()
+    }
+    /// An older backup has no zones in it. Going back to one keeps the zones there are now.
+    pub fn keep_zones(mut self, now: &Config) -> Config { if self.zones.layouts.is_empty() { self.zones = now.zones.clone(); } self }
+
+    /// The profile with its saved area or zone filled in, for doing something with it. `screens`: the ids zones know
+    /// them by, with the part of each that's free.
+    pub fn settle(&self, p: &Profile, screens: &[(String, zones_core::Rect)]) -> Profile {
         let mut p = p.clone();
+        if let Size::Zone { layout, zone, screen } = &p.size {
+            // Stays a zone while its screen is away, so it's waited for.
+            if let Some(r) = self.zones.spot(layout, *zone, screen, screens) { p.size = Size::Area { rect: Rect::new(r.x, r.y, r.w, r.h) }; }
+        }
         if let Size::Saved { id } = &p.size { p.size = self.areas.iter().find(|a| a.id == *id).map_or(Size::Current, |a| Size::Area { rect: a.rect }); }
         p
     }
@@ -219,6 +251,8 @@ pub struct Backup {
     pub areas: Vec<SavedArea>,
     /// Missing in a file that holds only profiles, which is added to what's there.
     pub settings: Option<Settings>,
+    /// Missing in files from before Edgeless had zones.
+    pub zones: Option<zones_core::model::Config>,
     pub covers: BTreeMap<String, String>,
 }
 impl Backup {
@@ -231,7 +265,7 @@ impl Backup {
     /// The settings after bringing this file in, with its covers under the ids they ended up with.
     pub fn merge(self, now: &Config) -> (Config, Vec<(String, String)>) {
         let whole = self.settings.is_some();
-        let mut c = if whole { Config { profiles: vec![], areas: self.areas, settings: self.settings.unwrap() } } else { now.clone() };
+        let mut c = if whole { Config { profiles: vec![], areas: self.areas, settings: self.settings.unwrap(), zones: self.zones.unwrap_or_else(|| now.zones.clone()) } } else { now.clone() };
         let mut covers = vec![];
         for mut p in self.profiles {
             let old = p.id.clone();
@@ -335,6 +369,35 @@ mod tests {
         assert_eq!(Config::parse(&serde_json::to_string(&c).unwrap()).unwrap(), c);
     }
     #[test]
+    fn a_profile_can_use_a_zone() {
+        let mut c = Config::default();
+        c.zones.meet("one", 3840, 1440);
+        let (id, n) = (c.zones.layouts[0].id.clone(), c.zones.layouts[0].zones.len());
+        let to = |zone| Profile { size: Size::Zone { layout: id.clone(), zone, screen: "one".into() }, ..p("a", By::Exe, "a") };
+        c.profiles = vec![to(1), Profile { id: "b".into(), ..to(n) }];
+        c.tidy();
+        assert_eq!(c.profiles[1].size, Size::Current, "that zone doesn't exist");
+        assert_eq!(Config::parse(&serde_json::to_string(&c).unwrap()).unwrap(), c);
+        let at = [("one".to_string(), zones_core::Rect::new(100, 0, 3840, 1400))];
+        let z = c.zones.layouts[0].on(&at[0].1)[1];
+        assert_eq!(c.settle(&c.profiles[0], &at).size, Size::Area { rect: Rect::new(z.x, z.y, z.w, z.h) });
+        assert_eq!(c.settle(&c.profiles[0], &[]).size, c.profiles[0].size, "its screen is away");
+    }
+    #[test]
+    fn zones_are_kept_with_the_rest() {
+        let mut now = Config { profiles: vec![p("a", By::Exe, "Game"), p("b", By::Title, "x"), Profile { enabled: false, ..p("c", By::Exe, "off.exe") }], ..Default::default() };
+        now.zones.meet("one", 3840, 1440); now.zones.on = true; now.tidy();
+        assert_eq!(Config::parse(&serde_json::to_string(&now).unwrap()).unwrap(), now);
+        assert_eq!(now.spoken_for().into_iter().collect::<Vec<_>>(), ["game.exe"]);
+        assert_eq!(Config::default().keep_zones(&now).zones, now.zones);
+        // A backup file with zones replaces them, an older one leaves them alone.
+        let file = |z| Backup { edgeless: 1, settings: Some(Settings::default()), zones: z, ..Default::default() };
+        assert_eq!(file(None).merge(&now).0.zones, now.zones);
+        assert!(file(Some(Default::default())).merge(&now).0.zones.layouts.is_empty());
+        now.settings.auto = false;
+        assert!(now.spoken_for().is_empty());
+    }
+    #[test]
     fn a_full_backup_replaces_and_a_profile_file_adds() {
         let now = Config { profiles: vec![p("a", By::Exe, "a"), p("b", By::Exe, "b")], ..Default::default() };
         let file = |s: Option<Settings>| serde_json::to_string(&Backup { edgeless: 1, profiles: vec![p("a", By::Exe, "z")], settings: s, covers: [("a".to_string(), "pic".to_string())].into(), ..Default::default() }).unwrap();
@@ -352,7 +415,7 @@ mod tests {
         c.tidy();
         assert_eq!((c.areas[0].name.as_str(), c.areas[1].name.as_str(), c.areas[1].rect.w), ("Middle", "Area 2", 64));
         assert_ne!(c.areas[1].id, "m");
-        assert_eq!(c.settle(&c.profiles[0]).size, Size::Area { rect: r });
+        assert_eq!(c.settle(&c.profiles[0], &[]).size, Size::Area { rect: r });
         assert_eq!(c.profiles[1].size, Size::Current, "its area is gone");
         assert_eq!(Config::parse(&serde_json::to_string(&c).unwrap()).unwrap(), c);
         let b = Backup { edgeless: 1, profiles: c.profiles.clone(), areas: c.areas.clone(), settings: Some(c.settings.clone()), ..Default::default() };
