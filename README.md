@@ -1,4 +1,4 @@
-# Edgeless
+# Edgeless 
 
 A small Windows tray app that makes games and apps borderless, by profile.
 
